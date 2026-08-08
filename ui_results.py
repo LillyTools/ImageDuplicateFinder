@@ -124,21 +124,29 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     _checked_folders_set = None
     _all_folders_checked = False
 
-    if folder_list is not None:
-        try:
-            from folder_list import get_checked_folders, get_all_folders
-            checked = set(get_checked_folders(folder_list))
-            all_f = set(get_all_folders(folder_list))
-            if len(checked) == len(all_f) and all_f:
-                _all_folders_checked = True  # 전체 체크 상태면 필터 무시 (O(1) 통과)
-            else:
-                _folder_filter_paths = checked
-                # 빠른 조회를 위해 표준화된 경로 세트 구축
-                _checked_folders_set = {
-                    os.path.normpath(f).lower() for f in checked
-                }
-        except Exception:
-            _folder_filter_paths = None
+    def _refresh_checked_folders():
+        """폴더 선택창의 현재 체크 상태를 다시 읽어 필터 세트를 갱신"""
+        nonlocal _folder_filter_paths, _checked_folders_set, _all_folders_checked
+        _folder_filter_paths = None
+        _checked_folders_set = None
+        _all_folders_checked = False
+        if folder_list is not None:
+            try:
+                from folder_list import get_checked_folders, get_all_folders
+                checked = set(get_checked_folders(folder_list))
+                all_f = set(get_all_folders(folder_list))
+                if len(checked) == len(all_f) and all_f:
+                    _all_folders_checked = True  # 전체 체크 상태면 필터 무시 (O(1) 통과)
+                else:
+                    _folder_filter_paths = checked
+                    # 빠른 조회를 위해 표준화된 경로 세트 구축
+                    _checked_folders_set = {
+                        os.path.normpath(f).lower() for f in checked
+                    }
+            except Exception:
+                _folder_filter_paths = None
+
+    _refresh_checked_folders()
 
     def _is_in_checked_folder(file_path):
         """파일이 체크된 폴더(또는 그 상위/하위)에 속하는지 빠르게 확인 (부모 경로 상승 방식 - O(깊이))"""
@@ -645,6 +653,8 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         """트리를 groups 데이터로 채우고 saved_groups 동기화 (청크 분할 주입으로 UI 프리징 방지)"""
         nonlocal saved_groups, all_group_tree_nodes
         _cancel_chunk_job()
+        # 폴더창의 체크 상태가 바뀌었을 수 있으므로 매번 최신 상태로 재읽기
+        _refresh_checked_folders()
         # (폴더 체크 필터는 데이터 레벨이 아닌 _apply_path_filter에서 동적 적용)
         saved_groups = [list(g) for g in groups] if groups else []
         tree.delete(*tree.get_children())
@@ -1307,6 +1317,8 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         """실시간 갱신용 트리 구성 (청크 분할 및 선택 유지)"""
         nonlocal saved_groups, all_group_tree_nodes
         _cancel_chunk_job()
+        # 폴더창의 체크 상태가 바뀌었을 수 있으므로 매번 최신 상태로 재읽기
+        _refresh_checked_folders()
         # (폴더 체크 필터는 데이터 레벨이 아닌 _apply_path_filter에서 동적 적용)
 
         # 재구성 전 현재 체크 상태를 경로 기준으로 백업 (체크 초기화 방지)
