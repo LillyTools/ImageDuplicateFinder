@@ -397,14 +397,21 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     status_bar.pack(side="bottom", fill="x")
 
     def update_status_bar():
-        """상태표시줄 업데이트"""
-        group_count = len(saved_groups)
-        item_count = sum(len(group) for group in saved_groups)
-        checked_count = sum(
-            1 for group_id in tree.get_children()
-            if is_checked(group_id) or any(is_checked(child_id) for child_id in tree.get_children(group_id))
+        """상태표시줄 업데이트 (필터 적용 후 실제로 표시된 그룹/항목만 카운트)"""
+        visible_groups = tree.get_children()          # detach된 그룹 제외
+        group_count = len(visible_groups)
+        item_count = sum(
+            len(tree.get_children(gid)) for gid in visible_groups
         )
-        status_bar.config(text=f"그룹: {group_count} | 항목: {item_count} | 체크: {checked_count}")
+        checked_count = sum(
+            1 for gid in visible_groups
+            if is_checked(gid) or any(
+                is_checked(cid) for cid in tree.get_children(gid)
+            )
+        )
+        status_bar.config(
+            text=f"그룹: {group_count} | 항목: {item_count} | 체크: {checked_count}"
+        )
 
     paned = ttk.PanedWindow(win, orient="horizontal")
     paned.pack(fill="both", expand=True)
