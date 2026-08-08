@@ -72,6 +72,13 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     path_filter_entry.pack(side="left", padx=(0, 5))
     path_filter_entry.bind("<KeyRelease>", lambda e: _apply_path_filter())
 
+    # 최소 항목수 필터 (그룹당 표시 항목 수가 X개 이상인 그룹만 표시)
+    tk.Label(control_bar, text="최소 항목수:").pack(side="left", padx=(5, 2))
+    min_count_var = tk.StringVar(value=_ui_results_cfg.get("min_item_count", ""))
+    min_count_entry = tk.Entry(control_bar, textvariable=min_count_var, width=4)
+    min_count_entry.pack(side="left", padx=(0, 5))
+    min_count_entry.bind("<KeyRelease>", lambda e: (_apply_path_filter(), _save_results_settings()))
+
     # 라디오 버튼: 전체그룹 / 체크 포함 그룹 / 체크 없는 그룹
     group_view_var = tk.StringVar(value=_ui_results_cfg.get("group_view", "all"))
     rb_all_groups = tk.Radiobutton(control_bar, text="전체그룹", variable=group_view_var, value="all", command=lambda: (_apply_path_filter(), _save_results_settings()))
@@ -703,11 +710,16 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         _insert_chunk(0)
 
     def _apply_path_filter():
-        """파일 경로 필터 + 폴더 모드 드롭다운 + 그룹 체크 상태 라디오버튼 + 폴더 체크 상태 필터에 따라 트리 항목 표시/숨김"""
+        """파일 경로 필터 + 폴더 모드 드롭다운 + 그룹 체크 상태 라디오버튼 + 폴더 체크 상태 필터 + 최소 항목수에 따라 트리 항목 표시/숨김"""
         keyword = path_filter_var.get().strip().lower()
         view_mode = group_view_var.get() if "group_view_var" in dir() else "all"
         folder_mode = folder_filter_var.get() if "folder_filter_var" in dir() else "전체 보기"
         folder_scope = folder_scope_var.get() if "folder_scope_var" in dir() else "checked"
+        # 최소 항목수 파싱 (비어있거나 숫자가 아니면 0 = 필터 없음)
+        try:
+            min_count = int(min_count_var.get().strip()) if min_count_var.get().strip() else 0
+        except (ValueError, TypeError):
+            min_count = 0
 
         def _matches_folder_scope(file_path):
             """현재 폴더 체크 상태 필터(checked/unchecked/all)에 파일이 속하는지 판정"""
@@ -730,6 +742,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             if not tree.exists(group_id):
                 continue
             group_visible = False
+            visible_count = 0
             has_checked = False
             group_dirs = set()
 
@@ -765,6 +778,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 else:
                     tree.reattach(child_id, group_id, "end")
                     group_visible = True
+                    visible_count += 1
 
             # 1. 라디오버튼 보기 모드 필터 (체크 여부)
             match_view = True
@@ -781,7 +795,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 match_folder = (len(group_dirs) == 1)
 
             # 그룹에 표시할 항목이 없거나 조건에 맞지 않으면 그룹 전체 detach, 맞으면 reattach
-            if not group_visible or not match_view or not match_folder:
+            if not group_visible or not match_view or not match_folder or visible_count < min_count:
                 tree.detach(group_id)
             else:
                 tree.reattach(group_id, "", "end")
@@ -1443,6 +1457,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             ui_results["folder_filter"] = folder_filter_var.get()
             ui_results["group_view"] = group_view_var.get()
             ui_results["folder_scope"] = folder_scope_var.get() if "folder_scope_var" in dir() else "checked"
+            ui_results["min_item_count"] = min_count_var.get() if "min_count_var" in dir() else ""
             ui_results["auto_refresh"] = bool(auto_refresh_var.get())
             ui_results["show_hash"] = bool(show_hash_var.get())
             save_config(cfg)
