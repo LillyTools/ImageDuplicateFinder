@@ -29,13 +29,74 @@ from logger import logger
 from shortcuts import register_action, apply_shortcuts, unbind_shortcuts
 
 
+class FlowFrame(tk.Frame):
+    """위젯이 창 너비를 초과하면 다음 줄로 자동 줄바꿈되는 프레임.
+
+    자식 위젯은 ``pack(side="left")`` 로 추가하면 된다.
+    ``<Configure>`` 이벤트에서 모든 자식을 재배치(row-wrap)하고
+    높이를 내용물에 맞게 자동 조절한다.
+    """
+
+    def __init__(self, master, hpad=3, vpad=1, **kw):
+        super().__init__(master, **kw)
+        self._hpad = hpad
+        self._vpad = vpad
+        self._pending = False
+        self.bind("<Configure>", self._schedule)
+
+    # ------------------------------------------------------------------
+    def _schedule(self, _evt):
+        if not self._pending:
+            self._pending = True
+            # after_idle 대신 약간의 딜레이를 줘서 복수 이벤트를 배치
+            self.after(15, self._relayout)
+
+    def _relayout(self):
+        self._pending = False
+        avail = self.winfo_width()
+        if avail < 10:          # 아직 크기가 할당되지 않음
+            self.after(50, self._relayout)
+            return
+
+        self.update_idletasks()
+
+        x = 0
+        y = 0
+        row_h = 0
+
+        for child in self.winfo_children():
+            # 아직 매핑되지 않은 위젯은 건너뜀
+            try:
+                cw = child.winfo_reqwidth()
+                ch = child.winfo_reqheight()
+            except Exception:
+                continue
+            if cw <= 0:
+                continue
+
+            # 다음 줄로 넘기기
+            if x + cw > avail and x > 0:
+                x = 0
+                y += row_h + self._vpad
+                row_h = 0
+
+            child.place(x=x, y=y, anchor="nw")
+            x += cw + self._hpad
+            row_h = max(row_h, ch)
+
+        # 높이 자동 조절 (pack(fill="x") 높이에 반영)
+        new_h = y + row_h + self._vpad
+        if self.winfo_height() != new_h:
+            self.configure(height=new_h)
+
+
 def show_duplicate_results_window(root, lang, folder_list=None):
     win = tk.Toplevel(root)
     win.title(lang["ui"].get("duplicate_results_window", "중복 결과"))
     win.geometry("1000x600")
 
-    # 상단 컨트롤 바 (검색 결과 선택 드롭다운 + 버튼들)
-    control_bar = tk.Frame(win)
+    # 상단 컨트롤 바 (검색 결과 선택 드롭다운 + 버튼들) — 창 크기에 맞춰 자동 줄바꿈
+    control_bar = FlowFrame(win)
     control_bar.pack(side="top", fill="x")
 
     # 검색 결과 선택 드롭다운
