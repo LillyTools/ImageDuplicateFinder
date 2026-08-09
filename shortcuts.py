@@ -33,6 +33,8 @@ ACTION_DEFS = {
     "invert_selection":    {"default": None,         "window": "results", "label_key": "invert_selection"},
     "open_group_folders":  {"default": "Ctrl+D",     "window": "results", "label_key": "open_group_folders"},
     "refresh_results":     {"default": None,         "window": "results", "label_key": "refresh_results"},
+    "copy_paths":          {"default": "Ctrl+C",     "window": "results", "label_key": "copy_paths"},
+    "copy_folder_paths":   {"default": "Ctrl+Shift+C","window": "results", "label_key": "copy_folder_paths"},
 }
 
 

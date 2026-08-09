@@ -634,6 +634,38 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             top.clipboard_append(os.linesep.join(unique_paths))
         return "break"
 
+    def _copy_selected_folder_paths(event=None):
+        """선택된(하이라이트된) 항목들의 폴더 경로를 클립보드에 복사 (Ctrl+Shift+C)"""
+        selected = tree.selection()
+        if not selected:
+            return "break"
+        folder_paths = []
+        for iid in selected:
+            parent_id = tree.parent(iid)
+            if parent_id:
+                # 개별 파일 항목: 해당 파일이 속한 폴더 경로
+                p = tree.set(iid, "path")
+                if p:
+                    folder_paths.append(os.path.dirname(p))
+            else:
+                # 그룹 항목: 그룹 내 모든 파일의 폴더 경로
+                group_idx = _get_group_index(iid)
+                if 0 <= group_idx < len(saved_groups):
+                    for gp in saved_groups[group_idx]:
+                        folder_paths.append(os.path.dirname(gp))
+        # 중복 제거 (선택된 그룹과 개별 파일이 겹칠 수 있음, 정렬 보존)
+        seen = set()
+        unique_folders = []
+        for f in folder_paths:
+            if f and f not in seen:
+                seen.add(f)
+                unique_folders.append(f)
+        if unique_folders:
+            top = tree.winfo_toplevel()
+            top.clipboard_clear()
+            top.clipboard_append(os.linesep.join(unique_folders))
+        return "break"
+
     def get_checked_items():
         checked_groups = set()
         checked_files = []
@@ -1368,6 +1400,14 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     open_group_folders_btn.pack(side="left")
     add_tooltip(open_group_folders_btn, lang["ui"].get("tooltip_open_group_folders", ""))
 
+    copy_paths_btn = tk.Button(button_bar, text=lang["ui"].get("copy_paths", "파일 경로 복사"), command=_copy_selected_paths)
+    copy_paths_btn.pack(side="left")
+    add_tooltip(copy_paths_btn, lang["ui"].get("tooltip_copy_paths", ""))
+
+    copy_folder_paths_btn = tk.Button(button_bar, text=lang["ui"].get("copy_folder_paths", "폴더 경로 복사"), command=_copy_selected_folder_paths)
+    copy_folder_paths_btn.pack(side="left")
+    add_tooltip(copy_folder_paths_btn, lang["ui"].get("tooltip_copy_folder_paths", ""))
+
     def refresh_results():
         """새로고침: 삭제/제거한 항목을 원본에 반영 후 원본에서 다시 복사해오기"""
         # 1. 삭제/제거된 항목을 원본에 반영 (현재 표시 중인 검색 결과 기준)
@@ -1411,8 +1451,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     tree.bind("<Double-1>", on_tree_double_click)
     tree.bind("<Button-3>", on_tree_right_click)
     tree.bind("<space>", on_tree_space)
-    tree.bind("<Control-c>", _copy_selected_paths)
-    win.bind("<Control-c>", _copy_selected_paths)
+    # 경로/폴더 복사(Ctrl+C, Ctrl+Shift+C)는 shortcuts.apply_shortcuts가 관리
 
     # ============================================================
     # 실시간 중복 그룹 갱신 (백그라운드 스레드 + UI 스레드 분리)
@@ -1663,6 +1702,8 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     register_action("deselect_all", deselect_all)
     register_action("invert_selection", invert_selection)
     register_action("open_group_folders", open_group_folders)
+    register_action("copy_paths", _copy_selected_paths)
+    register_action("copy_folder_paths", _copy_selected_folder_paths)
     register_action("refresh_results", refresh_results)
 
     from config import load_config as _results_shortcuts_config
@@ -1679,7 +1720,8 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             pass
         for k in ("remove_missing", "remove_selected", "delete_selected",
                   "select_all", "deselect_all", "invert_selection",
-                  "open_group_folders", "refresh_results"):
+                  "open_group_folders", "copy_paths", "copy_folder_paths",
+                  "refresh_results"):
             from shortcuts import unregister_action
             unregister_action(k)
 
