@@ -340,26 +340,32 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             import sqlite3
             from compare import DB_FILE
             db_options = []
-            with db_lock:
-                conn = sqlite3.connect(DB_FILE, timeout=30)
-                cur = conn.cursor()
-                tables = _get_all_table_names(cur, "duplicate_results")
-                for table in tables:
-                    parts = table.split("_", 3)
-                    if len(parts) >= 4:
-                        method = parts[2]
-                        try:
-                            hash_size = int(parts[3])
-                            # JSON에서 이미 처리된 (method, hash_size)는 제외
-                            json_keys = {(m, h) for (_, t, m, h, *_ ) in options if t == "json"}
-                            if (method, hash_size) not in json_keys:
-                                db_options.append(
-                                    (f"[DB] {method} / hash_size={hash_size}",
-                                     "db", method, hash_size, None, None)
-                                )
-                        except ValueError:
-                            pass
-                conn.close()
+            # db_lock을 짧은 타임아웃(5초)으로 시도 — 정리 작업 등으로 락 점유 중이면 건너뜀
+            if db_lock.acquire(timeout=5):
+                try:
+                    conn = sqlite3.connect(DB_FILE, timeout=5)
+                    cur = conn.cursor()
+                    tables = _get_all_table_names(cur, "duplicate_results")
+                    for table in tables:
+                        parts = table.split("_", 3)
+                        if len(parts) >= 4:
+                            method = parts[2]
+                            try:
+                                hash_size = int(parts[3])
+                                # JSON에서 이미 처리된 (method, hash_size)는 제외
+                                json_keys = {(m, h) for (_, t, m, h, *_ ) in options if t == "json"}
+                                if (method, hash_size) not in json_keys:
+                                    db_options.append(
+                                        (f"[DB] {method} / hash_size={hash_size}",
+                                         "db", method, hash_size, None, None)
+                                    )
+                            except ValueError:
+                                pass
+                    conn.close()
+                finally:
+                    db_lock.release()
+            else:
+                logger.warning("[결과창] db_lock 점유 중 — DB 테이블 목록 조회 건너뜀")
             options.extend(db_options)
         except Exception:
             pass

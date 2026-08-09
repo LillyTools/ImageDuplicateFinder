@@ -215,54 +215,86 @@ def _remove_missing_hash_files(progress_callback=None):
     - compare_cache: 해당 파일이 포함된 비교 쌍 제거
     - compare_progress: 해당 파일 진행 상태 제거
     - duplicate_results: 해당 파일이 포함된 그룹에서 제거
+
+    db_lock은 배치 단위로만 짧게 획득하여 메인 스레드 블로킹을 최소화한다.
+    (파일 시스템 검사에는 락이 불필요)
     """
     if not os.path.exists(DB_FILE):
         return 0
 
     total_removed = 0
+
+    # ── 1단계: db_lock 없이 각 hash_cache 테이블의 경로 목록을 읽고,
+    #    파일 존재 여부를 검사한 뒤 누적 ──
+    #    (이 단계에는 db_lock 불필요 — 읽기 전용 + 파일시스템 I/O)
+    table_missing = []  # [(hash_t, compare_t, progress_t, results_t, method, hash_size, [missing_paths]), ...]
     try:
         with db_lock:
             conn = sqlite3.connect(DB_FILE, timeout=60)
             try:
                 cur = conn.cursor()
-                for base in _DB_CACHE_BASES:
-                    tables = _get_all_table_names(cur, base)
-                    for table in tables:
-                        # hash_cache에서만 파일 존재 여부 확인 (중복 방지)
-                        if base != "hash_cache":
-                            continue
-                        meta = _parse_table_meta(table, base)
-                        if not meta:
-                            continue
-                        method, hash_size = meta
-                        # 해당 (method, hash_size)의 모든 테이블명
-                        hash_t = table
-                        compare_t = _table_name("compare_cache", method, hash_size)
-                        progress_t = _table_name("compare_progress", method, hash_size)
-                        results_t = _table_name("duplicate_results", method, hash_size)
-
-                        cur.execute(f"SELECT path FROM {hash_t}")
-                        rows = cur.fetchall()
-                        missing = []
-                        for (path,) in rows:
-                            if not os.path.exists(path):
-                                missing.append(path)
-
-                        if missing:
-                            total_removed += len(missing)
-                            for path in missing:
-                                cur.execute(f"DELETE FROM {hash_t} WHERE path=?", (path,))
-                                cur.execute(f"DELETE FROM {compare_t} WHERE file1=? OR file2=?", (path, path))
-                                cur.execute(f"DELETE FROM {progress_t} WHERE path=?", (path,))
-                                cur.execute(f"DELETE FROM {results_t} WHERE path=?", (path,))
-                            if progress_callback:
-                                progress_callback(f"[{method}, h{hash_size}] 존재하지 않는 파일 {len(missing)}개 제거")
-                conn.commit()
+                hash_tables = _get_all_table_names(cur, "hash_cache")
             finally:
                 conn.close()
     except Exception as e:
-        logger.error(f"[DB 관리] 없는 파일 해시 정리 오류: {e}")
+        logger.error(f"[DB 관리] 없는 파일 해시 정리 DB 읽기 오류: {e}")
         raise
+
+    # 파일 존재 여부 검사 (db_lock 미점유)
+    for hash_t in hash_tables:
+        meta = _parse_table_meta(hash_t, "hash_cache")
+        if not meta:
+            continue
+        method, hash_size = meta
+        compare_t = _table_name("compare_cache", method, hash_size)
+        progress_t = _table_name("compare_progress", method, hash_size)
+        results_t = _table_name("duplicate_results", method, hash_size)
+
+        try:
+            with db_lock:
+                conn = sqlite3.connect(DB_FILE, timeout=60)
+                try:
+                    cur = conn.cursor()
+                    cur.execute(f"SELECT path FROM {hash_t}")
+                    rows = cur.fetchall()
+                finally:
+                    conn.close()
+        except Exception as e:
+            logger.error(f"[DB 관리] 해시 테이블 읽기 오류 ({hash_t}): {e}")
+            continue
+
+        missing = []
+        for (path,) in rows:
+            if not os.path.exists(path):
+                missing.append(path)
+
+        if missing:
+            table_missing.append((hash_t, compare_t, progress_t, results_t, method, hash_size, missing))
+
+    # ── 2단계: 누락된 파일을 배치 단위로 삭제 (db_lock을 짧게 획득/해제) ──
+    for hash_t, compare_t, progress_t, results_t, method, hash_size, missing in table_missing:
+        # 100개씩 배치 처리하여 락 점유 시간 최소화
+        batch_size = 100
+        for i in range(0, len(missing), batch_size):
+            batch = missing[i:i + batch_size]
+            try:
+                with db_lock:
+                    conn = sqlite3.connect(DB_FILE, timeout=60)
+                    try:
+                        cur = conn.cursor()
+                        for path in batch:
+                            cur.execute(f"DELETE FROM {hash_t} WHERE path=?", (path,))
+                            cur.execute(f"DELETE FROM {compare_t} WHERE file1=? OR file2=?", (path, path))
+                            cur.execute(f"DELETE FROM {progress_t} WHERE path=?", (path,))
+                            cur.execute(f"DELETE FROM {results_t} WHERE path=?", (path,))
+                        conn.commit()
+                    finally:
+                        conn.close()
+            except Exception as e:
+                logger.error(f"[DB 관리] 없는 파일 해시 정리 배치 삭제 오류 ({hash_t}): {e}")
+        total_removed += len(missing)
+        if progress_callback:
+            progress_callback(f"[{method}, h{hash_size}] 존재하지 않는 파일 {len(missing)}개 제거")
 
     return total_removed
 

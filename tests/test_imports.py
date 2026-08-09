@@ -88,6 +88,13 @@ except Exception as e:
     sys.exit(1)
 
 try:
+    import ui_db_manager
+    print("OK: ui_db_manager")
+except Exception as e:
+    print(f"FAIL: ui_db_manager -> {type(e).__name__}: {e}")
+    sys.exit(1)
+
+try:
     import shortcuts
     print("OK: shortcuts")
 except Exception as e:

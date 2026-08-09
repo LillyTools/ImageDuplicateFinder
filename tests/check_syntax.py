@@ -9,6 +9,7 @@ files = [
     "collector.py",
     "ui_options.py",
     "ui_results.py",
+    "ui_db_manager.py",
     "compare.py",
 ]
 
