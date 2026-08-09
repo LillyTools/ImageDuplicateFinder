@@ -90,6 +90,45 @@ class FlowFrame(tk.Frame):
             self.configure(height=new_h)
 
 
+def _autosize_hash_widget(w):
+    """tk.Text 해시 위젯의 높이를 래핑된 내용 줄 수에 맞게 자동 조절.
+
+    height=1로 고정하면 긴 해시가 wrap되어도 두 번째 줄부터 잘리므로,
+    내용이 차지하는 요구 높이를 측정해 필요한 줄 수로 재설정한다.
+    """
+    try:
+        if not w.winfo_exists():
+            return
+        w.config(state="normal")
+        w.config(height=100)          # 측정을 위해 일단 크게
+        w.update_idletasks()
+        content_h = w.winfo_reqheight()
+        w.config(height=1)
+        w.update_idletasks()
+        one_line_h = w.winfo_reqheight()
+        if one_line_h <= 0:
+            one_line_h = content_h or 20
+        lines = max(1, -(-content_h // one_line_h))  # 올림 나눗셈
+        w.config(height=lines)
+        w.config(state="disabled")
+        w._hash_wrap_width = w.winfo_width()
+    except Exception:
+        try:
+            w.config(state="disabled")
+        except Exception:
+            pass
+
+
+def _on_hash_widget_configure(event):
+    """해시 위젯 너비가 바뀌었을 때만 높이를 다시 계산 (불필요한 재귀 방지)."""
+    w = event.widget
+    try:
+        if getattr(w, "_hash_wrap_width", -1) != w.winfo_width():
+            _autosize_hash_widget(w)
+    except Exception:
+        pass
+
+
 def show_duplicate_results_window(root, lang, folder_list=None):
     win = tk.Toplevel(root)
     win.title(lang["ui"].get("duplicate_results_window", "중복 결과"))
@@ -979,6 +1018,8 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 hash_label.config(state="normal")
                 hash_label.insert("1.0", "해시: 계산 중...", "same")
                 hash_label.config(state="disabled")
+                # 너비 변화 시 높이 재계산 (줄바꿈 줄 수 자동 반영)
+                hash_label.bind("<Configure>", _on_hash_widget_configure)
 
             if not os.path.exists(file_path):
                 label = tk.Label(frame, text=lang["ui"].get("missing_file", "파일을 찾을 수 없습니다."), fg="red")
@@ -1075,6 +1116,8 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                                 else:
                                     hash_label.insert("1.0", "해시: (조회 실패)", "diff")
                                 hash_label.config(state="disabled")
+                                # 래핑 줄 수에 맞춰 위젯 높이 자동 조절
+                                _autosize_hash_widget(hash_label)
                         except Exception:
                             pass
                     try:
