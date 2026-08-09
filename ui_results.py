@@ -95,38 +95,38 @@ def _autosize_hash_widget(w):
 
     height=1로 고정하면 긴 해시가 wrap되어도 두 번째 줄부터 잘리므로,
     내용이 차지하는 요구 높이를 측정해 필요한 줄 수로 재설정한다.
+
+    재진입 가드를 두어 높이 변경으로 발생하는 <Configure> 이벤트가
+    다시 이 함수를 호출해도 재귀에 빠지지 않도록 보호한다.
     """
+    if _autosize_hash_widget._busy:
+        return
+    _autosize_hash_widget._busy = True
     try:
         if not w.winfo_exists():
             return
         w.config(state="normal")
-        w.config(height=100)          # 측정을 위해 일단 크게
-        w.update_idletasks()
-        content_h = w.winfo_reqheight()
+        # height=1로 설정한 뒤 yview로 실제 표시 줄 수를 계산
         w.config(height=1)
         w.update_idletasks()
-        one_line_h = w.winfo_reqheight()
-        if one_line_h <= 0:
-            one_line_h = content_h or 20
-        lines = max(1, -(-content_h // one_line_h))  # 올림 나눗셈
+        top, bottom = w.yview()
+        visible_frac = bottom - top
+        if visible_frac >= 1.0 or visible_frac <= 0.0:
+            lines = 1
+        else:
+            lines = max(1, round(1.0 / visible_frac))
         w.config(height=lines)
         w.config(state="disabled")
-        w._hash_wrap_width = w.winfo_width()
     except Exception:
         try:
             w.config(state="disabled")
         except Exception:
             pass
+    finally:
+        _autosize_hash_widget._busy = False
 
 
-def _on_hash_widget_configure(event):
-    """해시 위젯 너비가 바뀌었을 때만 높이를 다시 계산 (불필요한 재귀 방지)."""
-    w = event.widget
-    try:
-        if getattr(w, "_hash_wrap_width", -1) != w.winfo_width():
-            _autosize_hash_widget(w)
-    except Exception:
-        pass
+_autosize_hash_widget._busy = False
 
 
 def show_duplicate_results_window(root, lang, folder_list=None):
@@ -1018,8 +1018,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 hash_label.config(state="normal")
                 hash_label.insert("1.0", "해시: 계산 중...", "same")
                 hash_label.config(state="disabled")
-                # 너비 변화 시 높이 재계산 (줄바꿈 줄 수 자동 반영)
-                hash_label.bind("<Configure>", _on_hash_widget_configure)
 
             if not os.path.exists(file_path):
                 label = tk.Label(frame, text=lang["ui"].get("missing_file", "파일을 찾을 수 없습니다."), fg="red")

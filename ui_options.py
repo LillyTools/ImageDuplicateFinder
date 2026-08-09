@@ -27,18 +27,13 @@ def show_options(root, lang):
     scrollbar.pack(side="right", fill="y")
 
     # 마우스 휠 스크롤 지원
+    # Canvas의 <Enter>/<Leave> 방식은 자식 위젯으로 마우스가 이동할 때
+    # <Leave>가 발생하여 스크롤이 해제되는 문제가 있으므로,
+    # Toplevel 윈도우에 직접 바인딩하여 언제든 스크롤 가능하게 한다.
     def _on_mousewheel(event):
         canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
-    def _bind_mousewheel(event):
-        canvas.bind_all("<MouseWheel>", _on_mousewheel)
-
-    def _unbind_mousewheel(event):
-        canvas.unbind_all("<MouseWheel>")
-
-    canvas.bind("<Enter>", _bind_mousewheel)
-    canvas.bind("<Leave>", _unbind_mousewheel)
-    win.bind("<Destroy>", lambda e: canvas.unbind_all("<MouseWheel>") if e.widget == win else None)
+    win.bind("<MouseWheel>", _on_mousewheel)
 
     # --- 검색 모드 ---
     tk.Label(scrollable_frame, text=lang["ui"].get("search_mode", "검색 모드"), font=("Arial", 10, "bold")).pack(anchor="w", pady=(10, 2))
