@@ -29,11 +29,19 @@ def show_options(root, lang):
     # 마우스 휠 스크롤 지원
     # Canvas의 <Enter>/<Leave> 방식은 자식 위젯으로 마우스가 이동할 때
     # <Leave>가 발생하여 스크롤이 해제되는 문제가 있으므로,
-    # Toplevel 윈도우에 직접 바인딩하여 언제든 스크롤 가능하게 한다.
+    # Toplevel 윈도우와 canvas, 그리고 scrollable_frame의 모든 자식 위젯에
+    # 직접 바인딩하여 언제든 스크롤 가능하게 한다.
     def _on_mousewheel(event):
         canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
+    def _bind_mousewheel(widget):
+        widget.bind("<MouseWheel>", _on_mousewheel)
+        for child in widget.winfo_children():
+            _bind_mousewheel(child)
+
     win.bind("<MouseWheel>", _on_mousewheel)
+    canvas.bind("<MouseWheel>", _on_mousewheel)
+    _bind_mousewheel(scrollable_frame)
 
     # --- 검색 모드 ---
     tk.Label(scrollable_frame, text=lang["ui"].get("search_mode", "검색 모드"), font=("Arial", 10, "bold")).pack(anchor="w", pady=(10, 2))

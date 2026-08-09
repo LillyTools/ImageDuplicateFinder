@@ -94,39 +94,27 @@ def _autosize_hash_widget(w):
     """tk.Text 해시 위젯의 높이를 래핑된 내용 줄 수에 맞게 자동 조절.
 
     height=1로 고정하면 긴 해시가 wrap되어도 두 번째 줄부터 잘리므로,
-    내용이 차지하는 요구 높이를 측정해 필요한 줄 수로 재설정한다.
-
-    재진입 가드를 두어 높이 변경으로 발생하는 <Configure> 이벤트가
-    다시 이 함수를 호출해도 재귀에 빠지지 않도록 보호한다.
+    Tk 8.5+ 의 count(..., "displaylines") 로 실제 화면 표시 줄 수를
+    정확히 얻어 필요한 줄 수로 재설정한다.
     """
-    if _autosize_hash_widget._busy:
+    if not w.winfo_exists():
         return
-    _autosize_hash_widget._busy = True
+    w.config(state="normal")
+    w.update_idletasks()
     try:
-        if not w.winfo_exists():
-            return
-        w.config(state="normal")
-        # height=1로 설정한 뒤 yview로 실제 표시 줄 수를 계산
+        # Tk 8.5+ : 실제 화면에 표시되는 줄 수를 정확히 반환
+        result = w.count("1.0", "end", "displaylines")
+        # 반환형이 튜플이면 첫 번째 값이 줄 수
+        lines = result[0] if isinstance(result, tuple) else result
+    except Exception:
+        # fallback: 요구 높이 / 한 줄 높이
+        h = w.winfo_reqheight()
         w.config(height=1)
         w.update_idletasks()
-        top, bottom = w.yview()
-        visible_frac = bottom - top
-        if visible_frac >= 1.0 or visible_frac <= 0.0:
-            lines = 1
-        else:
-            lines = max(1, round(1.0 / visible_frac))
-        w.config(height=lines)
-        w.config(state="disabled")
-    except Exception:
-        try:
-            w.config(state="disabled")
-        except Exception:
-            pass
-    finally:
-        _autosize_hash_widget._busy = False
-
-
-_autosize_hash_widget._busy = False
+        line_h = w.winfo_reqheight() or 1
+        lines = max(1, round(h / line_h))
+    w.config(height=max(1, lines))
+    w.config(state="disabled")
 
 
 def show_duplicate_results_window(root, lang, folder_list=None):
