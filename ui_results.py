@@ -963,8 +963,14 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             # 해시 라벨 (폴더경로 아래) - '해시 보여주기' 체크 시에만 생성
             hash_label = None
             if show_hash:
-                hash_label = tk.Label(frame, text="해시: 계산 중...", anchor="w", fg="blue")
+                hash_label = tk.Label(frame, text="해시: 계산 중...", anchor="w", fg="blue",
+                                      font=("Consolas", 9))
                 hash_label.pack(fill="x")
+                # wraplength을 위젯 폭에 맞춰 동적으로 설정 → 긴 해시도 잘리지 않음
+                hash_label.bind(
+                    "<Configure>",
+                    lambda e: e.widget.config(wraplength=max(e.width - 4, 100))
+                )
 
             if not os.path.exists(file_path):
                 label = tk.Label(frame, text=lang["ui"].get("missing_file", "파일을 찾을 수 없습니다."), fg="red")
