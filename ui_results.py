@@ -960,17 +960,25 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             header_row.grid_columnconfigure(0, weight=0)
             header_row.grid_columnconfigure(1, weight=1)
 
-            # 해시 라벨 (폴더경로 아래) - '해시 보여주기' 체크 시에만 생성
+            # 해시 텍스트 위젯 (폴더경로 아래) - '해시 보여주기' 체크 시에만 생성
             hash_label = None
             if show_hash:
-                hash_label = tk.Label(frame, text="해시: 계산 중...", anchor="w", fg="blue",
-                                      font=("Consolas", 9))
-                hash_label.pack(fill="x")
-                # wraplength을 위젯 폭에 맞춰 동적으로 설정 → 긴 해시도 잘리지 않음
-                hash_label.bind(
-                    "<Configure>",
-                    lambda e: e.widget.config(wraplength=max(e.width - 4, 100))
+                hash_label = tk.Text(
+                    frame, height=1, font=("Consolas", 9),
+                    bg=frame.cget("bg"), relief="flat",
+                    state="disabled", cursor="arrow",
+                    padx=2, pady=0, wrap="char",
+                    highlightthickness=0, bd=0, takefocus=0, undo=False,
                 )
+                hash_label.pack(fill="x")
+                hash_label.tag_configure("same", foreground="blue")
+                hash_label.tag_configure(
+                    "diff", foreground="red",
+                    font=("Consolas", 9, "bold"),
+                )
+                hash_label.config(state="normal")
+                hash_label.insert("1.0", "해시: 계산 중...", "same")
+                hash_label.config(state="disabled")
 
             if not os.path.exists(file_path):
                 label = tk.Label(frame, text=lang["ui"].get("missing_file", "파일을 찾을 수 없습니다."), fg="red")
@@ -989,12 +997,11 @@ def show_duplicate_results_window(root, lang, folder_list=None):
 
         # 백그라운드 스레드에서 이미지 디코딩/리사이즈 + 해시 계산 (UI 블로킹 방지)
         def load_images_async():
-            # 각 프레임에 대해 PIL 이미지 준비 (디코딩 - CPU/IO 무거운 작업)
-            prepared = []  # [(frame_id, pil_image_or_None, hash_text_or_None)]
+            # ── Phase 1: 모든 해시 수집 + 이미지 준비 ──
+            items = []  # [(frame_id, pil_img_or_None, hash_text_or_None)]
             for frame_id, (frame, file_path, img_label, loading_label, hash_label) in frame_map.items():
                 if _preview_generation["value"] != generation:
-                    return  # 최신 세대 아님 - 버림
-                # 해시 계산 (선택 사항: 체크박스 켜짐 시에만)
+                    return
                 hash_text = None
                 if hash_label is not None:
                     hash_text = _get_file_hash_text(file_path)
@@ -1006,37 +1013,68 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     if pil_img is None:
                         pil_img = Image.open(file_path)
                         pil_img.thumbnail((300, 300))
-                        # PIL 이미지는 스레드 간 공유 가능, PhotoImage는 Tk 스레드에서만
                         with _preview_image_cache_lock:
-                            # 캐시 크기 제한 (200개 초과 시 오래된 것 제거)
                             if len(_preview_image_cache) > 200:
                                 _preview_image_cache.clear()
                             _preview_image_cache[cache_key] = pil_img
                 except Exception:
                     pil_img = None
-                prepared.append((frame_id, pil_img, hash_text))
+                items.append((frame_id, pil_img, hash_text))
 
             if _preview_generation["value"] != generation:
                 return
 
-            # UI 스레드에서 PhotoImage 생성 및 표시
+            # ── Phase 2: 그룹 내 해시 차이 비트 계산 ──
+            # 첫 번째 유효 해시를 기준(reference)으로 삼고
+            # 각 위치별로 기준과 다른 글자만 표시
+            ref_hash = None
+            for _, _, h in items:
+                if h is not None:
+                    ref_hash = h
+                    break
+            diff_masks = {}  # frame_id -> set[int]  (다른 글자 인덱스)
+            if ref_hash is not None:
+                for frame_id, _, h in items:
+                    if h is not None and len(h) == len(ref_hash):
+                        diff_masks[frame_id] = {
+                            i for i, (a, b) in enumerate(zip(h, ref_hash))
+                            if a != b
+                        }
+                    else:
+                        diff_masks[frame_id] = None  # 비교 불가
+
+            # ── Phase 3: UI 스레드에서 이미지 + 컬러 해시 표시 ──
             def apply_images():
                 if _preview_generation["value"] != generation:
                     return
-                for frame_id, pil_img, hash_text in prepared:
+                for frame_id, pil_img, hash_text in items:
                     item = frame_map.get(frame_id)
                     if item is None:
                         continue
                     frame, file_path, img_label, loading_label, hash_label = item
                     loading_label.destroy()
-                    # 해시 라벨 업데이트 (폴더경로 아래)
+
+                    # 해시 텍스트 위젯 업데이트 (글자별 색상)
                     if hash_label is not None:
                         try:
                             if hash_label.winfo_exists():
+                                hash_label.config(state="normal")
+                                hash_label.delete("1.0", "end")
                                 if hash_text:
-                                    hash_label.config(text=f"해시: {hash_text}")
+                                    prefix = "해시: "
+                                    hash_label.insert("1.0", prefix, "same")
+                                    diff_set = diff_masks.get(frame_id)
+                                    if diff_set is not None and len(diff_set) > 0:
+                                        # 차이 나는 글자: 빨간색 굵게 / 동일: 파란색
+                                        for i, ch in enumerate(hash_text):
+                                            tag = "diff" if i in diff_set else "same"
+                                            hash_label.insert("end", ch, tag)
+                                    else:
+                                        # 차이 없음 (첫 번째 파일) 또는 비교 불가
+                                        hash_label.insert("end", hash_text, "same")
                                 else:
-                                    hash_label.config(text="해시: (조회 실패)", fg="red")
+                                    hash_label.insert("1.0", "해시: (조회 실패)", "diff")
+                                hash_label.config(state="disabled")
                         except Exception:
                             pass
                     try:
