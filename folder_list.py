@@ -13,7 +13,7 @@ from tkinter import ttk, filedialog, simpledialog
 LIST_FILE = "list.yml"
 
 
-def create_folder_list(root):
+def create_folder_list(root, lang=None, count_label=None, update_count=None):
     """
     폴더 목록 컨테이너 생성.
     - 상단: 필터 입력 + 전체선택/해제/반전 버튼
@@ -21,6 +21,9 @@ def create_folder_list(root):
     반환: 컨테이너 프레임 (내부에 treeview, 필터, 선택 버튼 포함)
     """
     container = tk.Frame(root)
+    container._lang = lang
+    container._count_label = count_label
+    container._update_count = update_count
     # grid 배치는 run.py에서 명시적으로 처리 (버튼을 최상단에 배치하기 위함)
 
     # ---- 상단: 선택 버튼 + 필터 ----
@@ -35,6 +38,28 @@ def create_folder_list(root):
 
     invert_btn = tk.Button(top_bar, text="반전", command=lambda: _invert_all_checked(container))
     invert_btn.pack(side="left", padx=(2, 2))
+
+    # ---- 저장 메뉴 (Menubutton) ----
+    save_mb = tk.Menubutton(top_bar, text="저장▾", relief="raised")
+    save_mb.pack(side="left", padx=(10, 2))
+    save_menu = tk.Menu(save_mb, tearoff=0)
+    save_menu.add_command(label="전체 저장",
+                          command=lambda: _do_save(container, "all"))
+    save_menu.add_command(label="체크된 것만 저장",
+                          command=lambda: _do_save(container, "checked"))
+    save_menu.add_command(label="체크해제된 것만 저장",
+                          command=lambda: _do_save(container, "unchecked"))
+    save_mb["menu"] = save_menu
+
+    # ---- 불러오기 메뉴 (Menubutton) ----
+    load_mb = tk.Menubutton(top_bar, text="불러오기▾", relief="raised")
+    load_mb.pack(side="left", padx=(2, 2))
+    load_menu = tk.Menu(load_mb, tearoff=0)
+    load_menu.add_command(label="병합 (Merge)",
+                          command=lambda: _do_load(container, "merge"))
+    load_menu.add_command(label="덮어쓰기 (Replace)",
+                          command=lambda: _do_load(container, "replace"))
+    load_mb["menu"] = load_menu
 
     tk.Label(top_bar, text="필터:").pack(side="left", padx=(10, 2))
     filter_var = tk.StringVar()
@@ -417,30 +442,100 @@ def get_filtered_checked_folders(folder_list):
 
 
 # --- 폴더 목록 저장/불러오기 (체크 상태 포함) ---
-def save_folder_list(folder_list):
+
+def _collect_all_entries(folder_list):
     tree = folder_list._tree
+    all_ids = list(tree.get_children()) + list(getattr(folder_list, "_detached", set()))
     entries = []
-    # 표시 중인 항목 + 필터로 숨겨진(detach된) 항목 모두 저장
-    all_ids = list(tree.get_children()) + list(folder_list._detached)
     for iid in all_ids:
         checked = tree.set(iid, "checked") == "☑"
         path = tree.set(iid, "path")
         entries.append({"checked": checked, "path": path})
+    return entries
+
+
+def _filter_entries_by_mode(entries, mode):
+    if mode == "all":
+        return entries
+    elif mode == "checked":
+        return [e for e in entries if e["checked"]]
+    elif mode == "unchecked":
+        return [e for e in entries if not e["checked"]]
+    return entries
+
+
+def _do_save(folder_list, mode):
+    entries = _collect_all_entries(folder_list)
+    entries = _filter_entries_by_mode(entries, mode)
     with open(LIST_FILE, "w", encoding="utf-8") as f:
         yaml.dump(entries, f, allow_unicode=True)
+    lang = getattr(folder_list, "_lang", None)
+    if lang:
+        from tkinter import messagebox
+        msg = lang["ui"].get("saved", "{count}개 항목 저장됨").format(count=len(entries))
+        messagebox.showinfo(lang["ui"].get("info", "정보"), msg)
+
+
+def save_folder_list(folder_list):
+    _do_save(folder_list, "all")
+
+
+def _do_load(folder_list, load_mode):
+    if not os.path.exists(LIST_FILE):
+        return
+
+    tree = folder_list._tree
+    lang = getattr(folder_list, "_lang", None)
+    update_count = getattr(folder_list, "_update_count", None)
+    count_label = getattr(folder_list, "_count_label", None)
+
+    with open(LIST_FILE, "r", encoding="utf-8") as f:
+        data = yaml.safe_load(f) or []
+
+    saved_entries = []
+    for entry in data:
+        if isinstance(entry, dict):
+            checked = entry.get("checked", True)
+            path = entry.get("path", "")
+            if path:
+                saved_entries.append({"checked": checked, "path": path})
+        else:
+            saved_entries.append({"checked": True, "path": entry})
+
+    if load_mode == "replace":
+        all_ids = list(tree.get_children()) + list(getattr(folder_list, "_detached", set()))
+        for iid in all_ids:
+            try:
+                tree.delete(iid)
+            except Exception:
+                pass
+        folder_list._detached.clear()
+
+        for entry in saved_entries:
+            tree.insert("", "end", values=("☑" if entry["checked"] else "☐", entry["path"]))
+
+    elif load_mode == "merge":
+        current_map = {}
+        all_ids = list(tree.get_children()) + list(getattr(folder_list, "_detached", set()))
+        for iid in all_ids:
+            path = tree.set(iid, "path")
+            current_map[path] = iid
+
+        for entry in saved_entries:
+            path = entry["path"]
+            checked = entry["checked"]
+            if path in current_map:
+                tree.set(current_map[path], "checked", "☑" if checked else "☐")
+
+    _apply_filter(folder_list)
+    if update_count:
+        update_count(folder_list, lang, count_label)
+
+    if lang:
+        from tkinter import messagebox
+        msg = lang["ui"].get("loaded", "{count}개 항목 불러옴").format(count=len(saved_entries))
+        messagebox.showinfo(lang["ui"].get("info", "정보"), msg)
 
 
 def load_folder_list(folder_list, update_count, lang, count_label):
-    tree = folder_list._tree
-    if os.path.exists(LIST_FILE):
-        with open(LIST_FILE, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f) or []
-        for entry in data:
-            if isinstance(entry, dict):
-                checked = entry.get("checked", True)
-                path = entry.get("path", "")
-                tree.insert("", "end", values=("☑" if checked else "☐", path))
-            else:
-                # 이전 버전 호환 (문자열)
-                tree.insert("", "end", values=("☑", entry))
-        update_count(folder_list, lang, count_label)
+    _do_load(folder_list, "merge")

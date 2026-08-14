@@ -101,6 +101,12 @@ def main():
     count_label = create_count_label(info_frame, lang)
     count_label.pack(side="left", padx=(0, 2))
 
+    # folder_list에 lang, count_label, update_count 전달 (저장/불러오기 메뉴용)
+    folder_list._lang = lang
+    folder_list._count_label = count_label
+    from folder_list import update_count as _update_count_fn
+    folder_list._update_count = _update_count_fn
+
     cache_count_label = tk.Label(info_frame, text="", fg="gray30")
     cache_count_label.pack(side="left", padx=(0, 5))
 
