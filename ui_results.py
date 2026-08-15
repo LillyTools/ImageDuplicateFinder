@@ -167,12 +167,8 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     min_count_entry.pack(side="left", padx=(0, 5))
     min_count_entry.bind("<KeyRelease>", lambda e: (_apply_path_filter(), _save_results_settings()))
 
-    # 비트차이 필터 (그룹 내 기준 파일과의 비트 차이 최대값)
-    tk.Label(control_bar, text="비트차이 ≤:").pack(side="left", padx=(5, 2))
-    bit_diff_var = tk.StringVar(value=_ui_results_cfg.get("bit_diff", ""))
-    bit_diff_entry = tk.Entry(control_bar, textvariable=bit_diff_var, width=5)
-    bit_diff_entry.pack(side="left", padx=(0, 5))
-    bit_diff_entry.bind("<KeyRelease>", lambda e: (_apply_path_filter(), _save_results_settings()))
+    # 비트차이 필터는 내부적으로 보존되나 UI 입력칸은 숨김 (성능 문제)
+    bit_diff_var = tk.StringVar(value="")
 
     # 라디오 버튼: 전체그룹 / 체크 포함 그룹 / 체크 없는 그룹
     group_view_var = tk.StringVar(value=_ui_results_cfg.get("group_view", "all"))
@@ -1734,7 +1730,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             ui_results["group_view"] = group_view_var.get()
             ui_results["folder_scope"] = folder_scope_var.get() if "folder_scope_var" in dir() else "checked"
             ui_results["min_item_count"] = min_count_var.get() if "min_count_var" in dir() else ""
-            ui_results["bit_diff"] = bit_diff_var.get() if "bit_diff_var" in dir() else ""
             ui_results["auto_refresh"] = bool(auto_refresh_var.get())
             ui_results["show_hash"] = bool(show_hash_var.get())
             save_config(cfg)
