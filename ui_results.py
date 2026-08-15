@@ -726,7 +726,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             else:
                 open_folder_for_file(path)
         else:
-            group_index = tree.index(item_id)
+            group_index = _get_group_index(item_id)
             if saved_groups and 0 <= group_index < len(saved_groups):
                 first_path = saved_groups[group_index][0]
                 open_folder_for_file(first_path)
