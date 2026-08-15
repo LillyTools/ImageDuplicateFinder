@@ -167,9 +167,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     min_count_entry.pack(side="left", padx=(0, 5))
     min_count_entry.bind("<KeyRelease>", lambda e: (_apply_path_filter(), _save_results_settings()))
 
-    # 비트차이 필터는 내부적으로 보존되나 UI 입력칸은 숨김 (성능 문제)
-    bit_diff_var = tk.StringVar(value="")
-
     # 라디오 버튼: 전체그룹 / 체크 포함 그룹 / 체크 없는 그룹
     group_view_var = tk.StringVar(value=_ui_results_cfg.get("group_view", "all"))
     rb_all_groups = tk.Radiobutton(control_bar, text="전체그룹", variable=group_view_var, value="all", command=lambda: (_apply_path_filter(), _save_results_settings()))
@@ -565,8 +562,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         "aspect_ratio_tol": None,
         "tolerance": None,
     }
-    # 파일 경로 → 원본 해시 문자열 캐시 (_populate_tree 시점에 채워짐)
-    _file_hash_cache = {}
 
     def _resolve_current_hash_opts():
         """현재 표시 중인 검색 결과의 해시 옵션 반환 (None 값은 config 기본값으로 대체)"""
@@ -822,7 +817,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         saved_groups = [list(g) for g in groups] if groups else []
         tree.delete(*tree.get_children())
         all_group_tree_nodes.clear()
-        _file_hash_cache.clear()
 
         if not saved_groups:
             update_status_bar()
@@ -846,9 +840,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     child_ids.append(child_id)
                     if first_item[0] is None:
                         first_item[0] = child_id
-                    # 해시 캐시 미리 계산 (필터링 시 재조회 방지)
-                    if file_path not in _file_hash_cache:
-                        _file_hash_cache[file_path] = _get_file_hash_raw(file_path)
                 all_group_tree_nodes.append((parent_id, child_ids))
 
             # 첫 번째 청크 삽입 직후 즉시 미리보기 및 선택 설정 (초기 응답성)
@@ -880,20 +871,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             min_count = int(min_count_var.get().strip()) if min_count_var.get().strip() else 0
         except (ValueError, TypeError):
             min_count = 0
-        # 비트차이 필터 파싱 (비어있거나 숫자가 아니면 None = 필터 없음)
-        try:
-            max_bit_diff = int(bit_diff_var.get().strip()) if bit_diff_var.get().strip() else None
-        except (ValueError, TypeError):
-            max_bit_diff = None
-
-        def _bit_diff(hash1, hash2):
-            try:
-                h1 = int(str(hash1).strip(), 16)
-                h2 = int(str(hash2).strip(), 16)
-                xor = h1 ^ h2
-                return bin(xor).count("1")
-            except Exception:
-                return None
 
         def _matches_folder_scope(file_path):
             """현재 폴더 체크 상태 필터(checked/unchecked/all)에 파일이 속하는지 판정"""
@@ -919,21 +896,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             visible_count = 0
             has_checked = False
             group_dirs = set()
-
-            # 비트차이 기준 해시 (그룹의 첫 번째 파일)
-            ref_hash = None
-            if max_bit_diff is not None:
-                for _cid in child_ids:
-                    if not tree.exists(_cid):
-                        continue
-                    try:
-                        _p = tree.set(_cid, "path")
-                    except Exception:
-                        continue
-                    if _p:
-                        ref_hash = _file_hash_cache.get(_p)
-                        if ref_hash is not None:
-                            break
 
             # 자식 항목 검사
             for child_id in child_ids:
@@ -965,15 +927,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 if not match_keyword:
                     tree.detach(child_id)
                     continue
-
-                # 비트차이 필터 (메모리 캐시 조회, O(1))
-                if max_bit_diff is not None and ref_hash is not None:
-                    h = _file_hash_cache.get(path)
-                    if h is not None:
-                        diff = _bit_diff(ref_hash, h)
-                        if diff is not None and diff > max_bit_diff:
-                            tree.detach(child_id)
-                            continue
 
                 tree.reattach(child_id, group_id, "end")
                 group_visible = True
@@ -1034,16 +987,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             method, hash_size, _ratio, _tol = _resolve_current_hash_opts()
             h = get_cached_file_hash((file_path, method, hash_size))
             return str(h)[::-1] if h else None  # 오른쪽부터 표시
-        except Exception:
-            return None
-
-    def _get_file_hash_raw(file_path):
-        """원본 해시 문자열 반환 (비트차이 계산용, 뒤집지 않음)"""
-        try:
-            from hasher import get_cached_file_hash
-            method, hash_size, _ratio, _tol = _resolve_current_hash_opts()
-            h = get_cached_file_hash((file_path, method, hash_size))
-            return str(h) if h else None
         except Exception:
             return None
 
@@ -1632,7 +1575,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         saved_groups = [list(g) for g in groups] if groups else []
         tree.delete(*tree.get_children())
         all_group_tree_nodes.clear()
-        _file_hash_cache.clear()
 
         if not saved_groups:
             update_status_bar()
@@ -1655,9 +1597,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     # 경로 기준으로 이전 체크 상태 복원
                     if file_path in checked_paths:
                         set_checked(child_id, True)
-                    # 해시 캐시 미리 계산
-                    if file_path not in _file_hash_cache:
-                        _file_hash_cache[file_path] = _get_file_hash_raw(file_path)
                 # 그룹의 모든 자식이 체크되었으면 그룹도 체크
                 if child_ids and all(is_checked(cid) for cid in child_ids):
                     set_checked(parent_id, True)
