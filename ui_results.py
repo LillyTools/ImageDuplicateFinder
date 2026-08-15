@@ -167,6 +167,13 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     min_count_entry.pack(side="left", padx=(0, 5))
     min_count_entry.bind("<KeyRelease>", lambda e: (_apply_path_filter(), _save_results_settings()))
 
+    # 비트차이 필터 (그룹 내 기준 파일과의 비트 차이 최대값)
+    tk.Label(control_bar, text="비트차이 ≤:").pack(side="left", padx=(5, 2))
+    bit_diff_var = tk.StringVar(value=_ui_results_cfg.get("bit_diff", ""))
+    bit_diff_entry = tk.Entry(control_bar, textvariable=bit_diff_var, width=5)
+    bit_diff_entry.pack(side="left", padx=(0, 5))
+    bit_diff_entry.bind("<KeyRelease>", lambda e: (_apply_path_filter(), _save_results_settings()))
+
     # 라디오 버튼: 전체그룹 / 체크 포함 그룹 / 체크 없는 그룹
     group_view_var = tk.StringVar(value=_ui_results_cfg.get("group_view", "all"))
     rb_all_groups = tk.Radiobutton(control_bar, text="전체그룹", variable=group_view_var, value="all", command=lambda: (_apply_path_filter(), _save_results_settings()))
@@ -861,7 +868,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         _insert_chunk(0)
 
     def _apply_path_filter():
-        """파일 경로 필터 + 폴더 모드 드롭다운 + 그룹 체크 상태 라디오버튼 + 폴더 체크 상태 필터 + 최소 항목수에 따라 트리 항목 표시/숨김"""
+        """파일 경로 필터 + 폴더 모드 드롭다운 + 그룹 체크 상태 라디오버튼 + 폴더 체크 상태 필터 + 최소 항목수 + 비트차이에 따라 트리 항목 표시/숨김"""
         keyword = path_filter_var.get().strip().lower()
         view_mode = group_view_var.get() if "group_view_var" in dir() else "all"
         folder_mode = folder_filter_var.get() if "folder_filter_var" in dir() else "전체 보기"
@@ -871,6 +878,20 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             min_count = int(min_count_var.get().strip()) if min_count_var.get().strip() else 0
         except (ValueError, TypeError):
             min_count = 0
+        # 비트차이 필터 파싱 (비어있거나 숫자가 아니면 None = 필터 없음)
+        try:
+            max_bit_diff = int(bit_diff_var.get().strip()) if bit_diff_var.get().strip() else None
+        except (ValueError, TypeError):
+            max_bit_diff = None
+
+        def _bit_diff(hash1, hash2):
+            try:
+                h1 = int(str(hash1).strip(), 16)
+                h2 = int(str(hash2).strip(), 16)
+                xor = h1 ^ h2
+                return bin(xor).count("1")
+            except Exception:
+                return None
 
         def _matches_folder_scope(file_path):
             """현재 폴더 체크 상태 필터(checked/unchecked/all)에 파일이 속하는지 판정"""
@@ -896,6 +917,21 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             visible_count = 0
             has_checked = False
             group_dirs = set()
+
+            # 비트차이 기준 해시 (그룹의 첫 번째 파일)
+            ref_hash = None
+            if max_bit_diff is not None:
+                for _cid in child_ids:
+                    if not tree.exists(_cid):
+                        continue
+                    try:
+                        _p = tree.set(_cid, "path")
+                    except Exception:
+                        continue
+                    if _p:
+                        ref_hash = _get_file_hash_raw(_p)
+                        if ref_hash is not None:
+                            break
 
             # 자식 항목 검사
             for child_id in child_ids:
@@ -926,10 +962,20 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 match_keyword = not keyword or (keyword in path_lower)
                 if not match_keyword:
                     tree.detach(child_id)
-                else:
-                    tree.reattach(child_id, group_id, "end")
-                    group_visible = True
-                    visible_count += 1
+                    continue
+
+                # 비트차이 필터
+                if max_bit_diff is not None and ref_hash is not None:
+                    h = _get_file_hash_raw(path)
+                    if h is not None:
+                        diff = _bit_diff(ref_hash, h)
+                        if diff is not None and diff > max_bit_diff:
+                            tree.detach(child_id)
+                            continue
+
+                tree.reattach(child_id, group_id, "end")
+                group_visible = True
+                visible_count += 1
 
             # 1. 라디오버튼 보기 모드 필터 (체크 여부)
             match_view = True
@@ -986,6 +1032,16 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             method, hash_size, _ratio, _tol = _resolve_current_hash_opts()
             h = get_cached_file_hash((file_path, method, hash_size))
             return str(h)[::-1] if h else None  # 오른쪽부터 표시
+        except Exception:
+            return None
+
+    def _get_file_hash_raw(file_path):
+        """원본 해시 문자열 반환 (비트차이 계산용, 뒤집지 않음)"""
+        try:
+            from hasher import get_cached_file_hash
+            method, hash_size, _ratio, _tol = _resolve_current_hash_opts()
+            h = get_cached_file_hash((file_path, method, hash_size))
+            return str(h) if h else None
         except Exception:
             return None
 
@@ -1659,7 +1715,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     win.notify_compare_retry = _notify_compare_retry
 
     def _save_results_settings():
-        """결과창 설정(폴더 필터/라디오/자동 재갱신/해시)을 config.yml에 저장"""
+        """결과창 설정(폴더 필터/라디오/자동 재갱신/해시/비트차이)을 config.yml에 저장"""
         try:
             from config import load_config, save_config
             cfg = load_config() or {}
@@ -1668,6 +1724,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             ui_results["group_view"] = group_view_var.get()
             ui_results["folder_scope"] = folder_scope_var.get() if "folder_scope_var" in dir() else "checked"
             ui_results["min_item_count"] = min_count_var.get() if "min_count_var" in dir() else ""
+            ui_results["bit_diff"] = bit_diff_var.get() if "bit_diff_var" in dir() else ""
             ui_results["auto_refresh"] = bool(auto_refresh_var.get())
             ui_results["show_hash"] = bool(show_hash_var.get())
             save_config(cfg)
