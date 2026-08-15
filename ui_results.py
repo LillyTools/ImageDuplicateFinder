@@ -727,9 +727,27 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 open_folder_for_file(path)
         else:
             group_index = _get_group_index(item_id)
-            if saved_groups and 0 <= group_index < len(saved_groups):
-                first_path = saved_groups[group_index][0]
-                open_folder_for_file(first_path)
+            if not (0 <= group_index < len(saved_groups)):
+                return
+            group = saved_groups[group_index]
+            if open_file_only:
+                # 그룹 이름 더블클릭: 첫 번째 파일 열기
+                first_path = group[0] if group else None
+                if first_path:
+                    open_file(first_path)
+            else:
+                # 그룹 줄 우클릭/경로열 클릭: 하위 모든 고유 폴더 열기
+                seen = set()
+                for file_path in group:
+                    folder = os.path.normpath(os.path.dirname(file_path))
+                    if folder in seen:
+                        continue
+                    seen.add(folder)
+                    if os.path.isdir(folder):
+                        try:
+                            os.startfile(folder)
+                        except Exception:
+                            pass
 
     def _current_results_path():
         """현재 표시 중인 검색 결과의 JSON 파일 경로"""
@@ -1199,13 +1217,19 @@ def show_duplicate_results_window(root, lang, folder_list=None):
 
     def on_tree_right_click(event):
         item_id = tree.identify_row(event.y)
-        col = tree.identify_column(event.x)
         if not item_id:
             return
-        if col == "#3":
+        parent_id = tree.parent(item_id)
+        if parent_id:
+            # 개별 파일: 경로열이면 폴더, 이름열이면 파일
+            col = tree.identify_column(event.x)
+            if col == "#3":
+                tree_open_item(item_id, open_file_only=False)
+            elif col == "#0":
+                tree_open_item(item_id, open_file_only=True)
+        else:
+            # 그룹 줄: 하위 모든 고유 폴더 열기
             tree_open_item(item_id, open_file_only=False)
-        elif col == "#0":
-            tree_open_item(item_id, open_file_only=True)
 
     def on_tree_space(event):
         item_id = tree.focus()
