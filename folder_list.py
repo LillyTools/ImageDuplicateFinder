@@ -480,7 +480,7 @@ def save_folder_list(folder_list):
     _do_save(folder_list, "all")
 
 
-def _do_load(folder_list, load_mode):
+def _do_load(folder_list, load_mode, silent=False):
     if not os.path.exists(LIST_FILE):
         return
 
@@ -531,11 +531,11 @@ def _do_load(folder_list, load_mode):
     if update_count:
         update_count(folder_list, lang, count_label)
 
-    if lang:
+    if lang and not silent:
         from tkinter import messagebox
         msg = lang["ui"].get("loaded", "{count}개 항목 불러옴").format(count=len(saved_entries))
         messagebox.showinfo(lang["ui"].get("info", "정보"), msg)
 
 
 def load_folder_list(folder_list, update_count, lang, count_label):
-    _do_load(folder_list, "merge")
+    _do_load(folder_list, "replace", silent=True)
