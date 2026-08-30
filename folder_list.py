@@ -375,14 +375,17 @@ def remove_empty_folders(folder_list, update_count, lang, count_label):
     all_ids = list(tree.get_children()) + list(getattr(folder_list, "_detached", set()))
 
     empty_folders = []
+    missing_folders = []
     for iid in all_ids:
         path = tree.set(iid, "path")
         if not os.path.isdir(path):
+            # 디스크에 존재하지 않는 폴더 항목은 목록에서만 제거
+            missing_folders.append((iid, path))
             continue
         if not _has_files_recursive(path):
             empty_folders.append((iid, path))
 
-    if not empty_folders:
+    if not empty_folders and not missing_folders:
         messagebox.showinfo(
             lang["ui"].get("info", "정보"),
             lang["ui"].get("no_empty_folders", "빈 폴더가 없습니다."),
@@ -390,41 +393,71 @@ def remove_empty_folders(folder_list, update_count, lang, count_label):
         return
 
     # 확인 대화상자
-    preview = "\n".join(p for _, p in empty_folders[:15])
-    if len(empty_folders) > 15:
-        preview += f"\n... 외 {len(empty_folders) - 15}개"
+    total = len(empty_folders) + len(missing_folders)
+    preview_lines = [p for _, p in empty_folders[:15]]
+    if missing_folders:
+        preview_lines.append("")
+        preview_lines.append(lang["ui"].get(
+            "missing_folders_preview_header",
+            "[존재하지 않는 폴더 (목록에서만 제거)]",
+        ))
+        preview_lines.extend(p for _, p in missing_folders[:15])
+    preview = "\n".join(preview_lines)
+    if total > 15:
+        preview += f"\n... 외 {total - 15}개"
+    confirm_text = lang["ui"].get(
+        "delete_empty_folders_confirm",
+        "파일이 없는 빈 폴더 {count}개를 삭제하시겠습니까?",
+    ).format(count=total)
+    if missing_folders:
+        confirm_text += lang["ui"].get(
+            "delete_missing_folders_confirm_extra",
+            " (존재하지 않는 {count}개는 목록에서만 제거)",
+        ).format(count=len(missing_folders))
     confirm = messagebox.askyesno(
         lang["ui"].get("confirm", "확인"),
-        lang["ui"].get(
-            "delete_empty_folders_confirm",
-            "파일이 없는 빈 폴더 {count}개를 삭제하시겠습니까?",
-        ).format(count=len(empty_folders))
-        + "\n\n" + preview,
+        confirm_text + "\n\n" + preview,
     )
     if not confirm:
         return
 
     deleted = 0
+    removed_missing = 0
+    # 빈 폴더: 디스크에서 삭제 + 목록에서 제거
     for iid, path in empty_folders:
         try:
             shutil.rmtree(path)
             deleted += 1
         except Exception:
             pass
-        # 목록에서도 제거
         try:
             tree.delete(iid)
         except Exception:
             pass
         folder_list._detached.discard(iid)
 
+    # 존재하지 않는 폴더: 목록에서만 제거
+    for iid, path in missing_folders:
+        try:
+            tree.delete(iid)
+            removed_missing += 1
+        except Exception:
+            pass
+        folder_list._detached.discard(iid)
+
     update_count(folder_list, lang, count_label)
+    done_msg = lang["ui"].get(
+        "delete_empty_folders_done",
+        "빈 폴더 {count}개를 삭제했습니다.",
+    ).format(count=deleted)
+    if removed_missing:
+        done_msg += lang["ui"].get(
+            "delete_missing_folders_done_extra",
+            "\n존재하지 않는 폴더 {count}개를 목록에서 제거했습니다.",
+        ).format(count=removed_missing)
     messagebox.showinfo(
         lang["ui"].get("info", "정보"),
-        lang["ui"].get(
-            "delete_empty_folders_done",
-            "빈 폴더 {count}개를 삭제했습니다.",
-        ).format(count=deleted),
+        done_msg,
     )
 
 
