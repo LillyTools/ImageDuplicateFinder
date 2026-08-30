@@ -1267,6 +1267,32 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             win.focus_force()
             _populate_tree(new_groups, live_label=False)
 
+    def remove_singleton_groups():
+        """항목이 1개만 남은 그룹을 목록에서 제거"""
+        if not saved_groups:
+            return
+        removed_count = 0
+        new_groups = []
+        for group in saved_groups:
+            if len(group) <= 1:
+                removed_count += 1
+                for p in group:
+                    deleted_paths.add(p)
+            else:
+                new_groups.append(group)
+        if removed_count == 0:
+            messagebox.showinfo(lang["ui"].get("info", "정보"), lang["ui"].get("no_singleton_groups", "단일 항목 그룹이 없습니다."), parent=win)
+            win.lift()
+            win.focus_force()
+            return
+        # DB 및 JSON 저장
+        _save_groups_to_db(new_groups)
+        save_duplicate_groups_json(new_groups)
+        messagebox.showinfo(lang["ui"].get("info", "정보"), lang["ui"].get("removed_singletons", "단일 항목 그룹 {count}개를 제거했습니다.").format(count=removed_count), parent=win)
+        win.lift()
+        win.focus_force()
+        _populate_tree(new_groups, live_label=False)
+
     def remove_selected_items():
         """선택된 항목을 복사본에서 제거 (전체 트리 재구성을 하지 않는 증분 제거로 0.01초 즉시 처리)"""
         checked_groups, checked_files = get_checked_items()
@@ -1400,6 +1426,10 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     remove_missing_btn = tk.Button(button_bar, text=lang["ui"].get("remove_missing", "없는파일 목록에서 제거"), command=remove_missing_files)
     remove_missing_btn.pack(side="left")
     add_tooltip(remove_missing_btn, lang["ui"].get("tooltip_remove_missing", ""))
+
+    remove_singletons_btn = tk.Button(button_bar, text=lang["ui"].get("remove_singletons", "단일 항목 그룹 제거"), command=remove_singleton_groups)
+    remove_singletons_btn.pack(side="left")
+    add_tooltip(remove_singletons_btn, lang["ui"].get("tooltip_remove_singletons", ""))
 
     remove_selected_btn = tk.Button(button_bar, text=lang["ui"].get("remove_selected", "체크한 그룹/항목 목록에서 제거"), command=remove_selected_items)
     remove_selected_btn.pack(side="left")
@@ -1721,6 +1751,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     # 단축키 등록 및 적용 (결과창) - 활성화된 결과창에서만 동작
     # ============================================================
     register_action("remove_missing", remove_missing_files)
+    register_action("remove_singletons", remove_singleton_groups)
     register_action("remove_selected", lambda: remove_selected_items())
     register_action("delete_selected", lambda: delete_selected_files())
     register_action("select_all", select_all)
@@ -1743,7 +1774,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             unbind_shortcuts(win, "results")
         except Exception:
             pass
-        for k in ("remove_missing", "remove_selected", "delete_selected",
+        for k in ("remove_missing", "remove_singletons", "remove_selected", "delete_selected",
                   "select_all", "deselect_all", "invert_selection",
                   "open_group_folders", "copy_paths", "copy_folder_paths",
                   "refresh_results"):
