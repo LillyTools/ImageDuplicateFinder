@@ -158,14 +158,14 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     path_filter_var = tk.StringVar()
     path_filter_entry = tk.Entry(control_bar, textvariable=path_filter_var, width=20)
     path_filter_entry.pack(side="left", padx=(0, 5))
-    path_filter_entry.bind("<KeyRelease>", lambda e: _apply_path_filter())
+    path_filter_entry.bind("<KeyRelease>", lambda e: _schedule_path_filter())
 
     # 최소 항목수 필터 (그룹당 표시 항목 수가 X개 이상인 그룹만 표시)
     tk.Label(control_bar, text="최소 항목수:").pack(side="left", padx=(5, 2))
     min_count_var = tk.StringVar(value=_ui_results_cfg.get("min_item_count", ""))
     min_count_entry = tk.Entry(control_bar, textvariable=min_count_var, width=4)
     min_count_entry.pack(side="left", padx=(0, 5))
-    min_count_entry.bind("<KeyRelease>", lambda e: (_apply_path_filter(), _save_results_settings()))
+    min_count_entry.bind("<KeyRelease>", lambda e: (_schedule_path_filter(), _save_results_settings()))
 
     # 라디오 버튼: 전체그룹 / 체크 포함 그룹 / 체크 없는 그룹
     group_view_var = tk.StringVar(value=_ui_results_cfg.get("group_view", "all"))
@@ -807,13 +807,18 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 pass
             _chunk_job_id["id"] = None
 
+    # 새 결과 로딩이 시작되면 이전 청크 콜백을 무효화한다.
+    _populate_generation = {"value": 0}
+
     def _populate_tree(groups, live_label=False):
-        """트리를 groups 데이터로 채우고 saved_groups 동기화 (청크 분할 주입으로 UI 프리징 방지)"""
+        """결과 트리를 실제 삽입 행 수 기준으로 나눠 생성한다."""
         nonlocal saved_groups, all_group_tree_nodes
         _cancel_chunk_job()
+        _populate_generation["value"] += 1
+        generation = _populate_generation["value"]
+
         # 폴더창의 체크 상태가 바뀌었을 수 있으므로 매번 최신 상태로 재읽기
         _refresh_checked_folders()
-        # (폴더 체크 필터는 데이터 레벨이 아닌 _apply_path_filter에서 동적 적용)
         saved_groups = [list(g) for g in groups] if groups else []
         tree.delete(*tree.get_children())
         all_group_tree_nodes.clear()
@@ -825,40 +830,85 @@ def show_duplicate_results_window(root, lang, folder_list=None):
 
         label_suffix = " (실시간)" if live_label else ""
         total_len = len(saved_groups)
-        chunk_size = 200  # 한 번에 200그룹씩 주입
+        chunk_size = 400  # 그룹 수가 아니라 실제 Treeview 행 수 기준
         first_item = [None]
+        state = {
+            "group_index": 0,
+            "child_index": 0,
+            "parent_id": None,
+            "child_ids": None,
+        }
+        first_chunk = [True]
 
-        def _insert_chunk(start_idx):
-            end_idx = min(start_idx + chunk_size, total_len)
-            for i in range(start_idx, end_idx):
+        def _insert_chunk():
+            if generation != _populate_generation["value"]:
+                return
+            try:
+                if not win.winfo_exists():
+                    return
+            except Exception:
+                return
+
+            inserted = 0
+            while state["group_index"] < total_len and inserted < chunk_size:
+                i = state["group_index"]
                 group = saved_groups[i]
-                gi = i + 1
-                parent_id = tree.insert("", "end", text=f"Group {gi}{label_suffix}", values=("☐", len(group), ""), open=True, tags=("group", i))
-                child_ids = []
-                for file_path in group:
-                    child_id = tree.insert(parent_id, "end", text=os.path.basename(file_path), values=("☐", "", file_path), tags=("item",), open=False)
-                    child_ids.append(child_id)
+
+                # 그룹 노드는 해당 그룹의 첫 번째 청크에서 한 번만 생성
+                if state["parent_id"] is None:
+                    state["parent_id"] = tree.insert(
+                        "", "end",
+                        text=f"Group {i + 1}{label_suffix}",
+                        values=("☐", len(group), ""),
+                        open=True,
+                        tags=("group", i),
+                    )
+                    state["child_ids"] = []
+                    inserted += 1
+
+                # 한 그룹에 파일이 매우 많아도 청크당 삽입량을 제한
+                while state["child_index"] < len(group) and inserted < chunk_size:
+                    file_path = group[state["child_index"]]
+                    child_id = tree.insert(
+                        state["parent_id"], "end",
+                        text=os.path.basename(file_path),
+                        values=("☐", "", file_path),
+                        tags=("item",),
+                        open=False,
+                    )
+                    state["child_ids"].append(child_id)
                     if first_item[0] is None:
                         first_item[0] = child_id
-                all_group_tree_nodes.append((parent_id, child_ids))
+                    state["child_index"] += 1
+                    inserted += 1
 
-            # 첫 번째 청크 삽입 직후 즉시 미리보기 및 선택 설정 (초기 응답성)
-            if start_idx == 0 and saved_groups:
+                # 그룹의 모든 자식 노드가 만들어진 경우에만 메타데이터 등록
+                if state["child_index"] >= len(group):
+                    all_group_tree_nodes.append((state["parent_id"], state["child_ids"]))
+                    state["group_index"] += 1
+                    state["child_index"] = 0
+                    state["parent_id"] = None
+                    state["child_ids"] = None
+                else:
+                    # 현재 그룹이 아직 남아 있으면 다음 UI 청크에서 이어서 처리
+                    break
+
+            if first_chunk[0]:
+                first_chunk[0] = False
                 display_preview_for_group(saved_groups[0])
                 if first_item[0] is not None:
                     tree.selection_set(first_item[0])
                     tree.focus(first_item[0])
 
-            _apply_path_filter()
-            update_status_bar()
-
-            # 남은 청크가 있으면 다음 프레임에 예약
-            if end_idx < total_len:
-                _chunk_job_id["id"] = win.after(1, lambda: _insert_chunk(end_idx))
+            if state["group_index"] < total_len:
+                _chunk_job_id["id"] = win.after(1, _insert_chunk)
             else:
                 _chunk_job_id["id"] = None
+                # 전체 트리가 준비된 뒤 필터와 상태 집계를 각각 한 번만 실행
+                _apply_path_filter()
+                update_status_bar()
 
-        _insert_chunk(0)
+        _insert_chunk()
 
     def _apply_path_filter():
         """파일 경로 필터 + 폴더 모드 드롭다운 + 그룹 체크 상태 라디오버튼 + 폴더 체크 상태 필터 + 최소 항목수 + 비트차이에 따라 트리 항목 표시/숨김"""
@@ -928,6 +978,8 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     tree.detach(child_id)
                     continue
 
+                # 필터 범위를 넓혔을 때에도 원래 파일 순서를 복원하기 위해
+                # 매칭된 항목은 saved_groups 순서대로 다시 붙인다.
                 tree.reattach(child_id, group_id, "end")
                 group_visible = True
                 visible_count += 1
@@ -953,6 +1005,29 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 tree.reattach(group_id, "", "end")
 
         update_status_bar()
+
+    _filter_after_id = {"id": None}
+
+    def _schedule_path_filter(delay=180):
+        """연속 입력 중 반복 필터링을 취소하고 마지막 입력 후 한 번만 실행."""
+        old_id = _filter_after_id["id"]
+        if old_id is not None:
+            try:
+                win.after_cancel(old_id)
+            except Exception:
+                pass
+        try:
+            _filter_after_id["id"] = win.after(delay, _run_scheduled_path_filter)
+        except Exception:
+            _filter_after_id["id"] = None
+
+    def _run_scheduled_path_filter():
+        _filter_after_id["id"] = None
+        try:
+            if win.winfo_exists():
+                _apply_path_filter()
+        except Exception:
+            pass
 
     def load_results():
         """저장된 결과를 로드하여 복사본으로 작업"""
@@ -1021,63 +1096,74 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         _preview_generation["value"] += 1
         generation = _preview_generation["value"]
 
-        # 각 파일의 프레임/헤더를 즉시 생성
+        # 프레임 생성도 작은 단위로 나눠 대형 그룹에서 UI 이벤트 루프를 양보
         show_hash = show_hash_var.get()
-        frame_map = {}  # frame_id -> (frame, file_path, img_label, hash_label)
-        for file_path in group:
-            frame = tk.Frame(preview_inner, bd=1, relief="solid", padx=4, pady=4)
-            frame.pack(fill="x", pady=2, padx=2)
+        frame_map = {}  # frame_id -> (frame, file_path, img_label, loading_label, hash_label)
+        preview_chunk_size = 20
 
-            header_row = tk.Frame(frame)
-            header_row.pack(fill="x")
+        def _build_preview_frames(start_index):
+            if _preview_generation["value"] != generation:
+                return
+            end_index = min(start_index + preview_chunk_size, len(group))
 
-            title = tk.Label(header_row, text=os.path.basename(file_path), anchor="w", fg="black")
-            title.grid(row=0, column=0, sticky="w")
-            title.bind("<Double-1>", lambda event, path=file_path: open_file(path))
-            title.bind("<Button-3>", lambda event, path=file_path: open_file(path))
+            for file_path in group[start_index:end_index]:
+                frame = tk.Frame(preview_inner, bd=1, relief="solid", padx=4, pady=4)
+                frame.pack(fill="x", pady=2, padx=2)
 
-            folder_label = tk.Label(header_row, text=os.path.dirname(file_path), anchor="w", fg="gray")
-            folder_label.grid(row=0, column=1, sticky="w", padx=(12, 0))
-            folder_label.bind("<Double-1>", lambda event, path=file_path: open_folder_for_file(path))
-            folder_label.bind("<Button-3>", lambda event, path=file_path: open_folder_for_file(path))
+                header_row = tk.Frame(frame)
+                header_row.pack(fill="x")
 
-            header_row.grid_columnconfigure(0, weight=0)
-            header_row.grid_columnconfigure(1, weight=1)
+                title = tk.Label(header_row, text=os.path.basename(file_path), anchor="w", fg="black")
+                title.grid(row=0, column=0, sticky="w")
+                title.bind("<Double-1>", lambda event, path=file_path: open_file(path))
+                title.bind("<Button-3>", lambda event, path=file_path: open_file(path))
 
-            # 해시 텍스트 위젯 (폴더경로 아래) - '해시 보여주기' 체크 시에만 생성
-            hash_label = None
-            if show_hash:
-                hash_label = tk.Text(
-                    frame, height=1, font=("Consolas", 9),
-                    bg=frame.cget("bg"), relief="flat",
-                    state="disabled", cursor="arrow",
-                    padx=2, pady=0, wrap="char",
-                    highlightthickness=0, bd=0, takefocus=0, undo=False,
-                )
-                hash_label.pack(fill="x")
-                hash_label.tag_configure("same", foreground="blue")
-                hash_label.tag_configure(
-                    "diff", foreground="red",
-                    font=("Consolas", 9, "bold"),
-                )
-                hash_label.config(state="normal")
-                hash_label.insert("1.0", "해시: 계산 중...", "same")
-                hash_label.config(state="disabled")
+                folder_label = tk.Label(header_row, text=os.path.dirname(file_path), anchor="w", fg="gray")
+                folder_label.grid(row=0, column=1, sticky="w", padx=(12, 0))
+                folder_label.bind("<Double-1>", lambda event, path=file_path: open_folder_for_file(path))
+                folder_label.bind("<Button-3>", lambda event, path=file_path: open_folder_for_file(path))
 
-            if not os.path.exists(file_path):
-                label = tk.Label(frame, text=lang["ui"].get("missing_file", "파일을 찾을 수 없습니다."), fg="red")
-                label.pack(fill="x")
-                continue
+                header_row.grid_columnconfigure(0, weight=0)
+                header_row.grid_columnconfigure(1, weight=1)
 
-            # 로딩 표시 먼저
-            loading_label = tk.Label(frame, text="로딩 중...", fg="gray")
-            loading_label.pack(fill="x")
+                # 해시 텍스트 위젯 (폴더경로 아래) - '해시 보여주기' 체크 시에만 생성
+                hash_label = None
+                if show_hash:
+                    hash_label = tk.Text(
+                        frame, height=1, font=("Consolas", 9),
+                        bg=frame.cget("bg"), relief="flat",
+                        state="disabled", cursor="arrow",
+                        padx=2, pady=0, wrap="char",
+                        highlightthickness=0, bd=0, takefocus=0, undo=False,
+                    )
+                    hash_label.pack(fill="x")
+                    hash_label.tag_configure("same", foreground="blue")
+                    hash_label.tag_configure(
+                        "diff", foreground="red",
+                        font=("Consolas", 9, "bold"),
+                    )
+                    hash_label.config(state="normal")
+                    hash_label.insert("1.0", "해시: 계산 중...", "same")
+                    hash_label.config(state="disabled")
 
-            img_label = tk.Label(frame)
-            frame_map[id(frame)] = (frame, file_path, img_label, loading_label, hash_label)
+                if not os.path.exists(file_path):
+                    label = tk.Label(frame, text=lang["ui"].get("missing_file", "파일을 찾을 수 없습니다."), fg="red")
+                    label.pack(fill="x")
+                    continue
 
-        if not frame_map:
-            return
+                loading_label = tk.Label(frame, text="로딩 중...", fg="gray")
+                loading_label.pack(fill="x")
+
+                img_label = tk.Label(frame)
+                frame_map[id(frame)] = (frame, file_path, img_label, loading_label, hash_label)
+
+            if end_index < len(group):
+                try:
+                    win.after(1, lambda next_index=end_index: _build_preview_frames(next_index))
+                except Exception:
+                    pass
+            elif frame_map:
+                threading.Thread(target=load_images_async, daemon=True).start()
 
         # 백그라운드 스레드에서 이미지 디코딩/리사이즈 + 해시 계산 (UI 블로킹 방지)
         def load_images_async():
@@ -1095,8 +1181,9 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     with _preview_image_cache_lock:
                         pil_img = _preview_image_cache.get(cache_key)
                     if pil_img is None:
-                        pil_img = Image.open(file_path)
-                        pil_img.thumbnail((300, 300))
+                        with Image.open(file_path) as source_image:
+                            source_image.thumbnail((300, 300))
+                            pil_img = source_image.copy()
                         with _preview_image_cache_lock:
                             if len(_preview_image_cache) > 200:
                                 _preview_image_cache.clear()
@@ -1127,16 +1214,22 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     else:
                         diff_masks[frame_id] = None  # 비교 불가
 
-            # ── Phase 3: UI 스레드에서 이미지 + 컬러 해시 표시 ──
-            def apply_images():
+            # ── Phase 3: UI 스레드에서 이미지 + 컬러 해시 표시 (소량씩 분할) ──
+            def apply_images_chunk(start_index=0):
                 if _preview_generation["value"] != generation:
                     return
-                for frame_id, pil_img, hash_text in items:
+
+                end_index = min(start_index + 8, len(items))
+                for frame_id, pil_img, hash_text in items[start_index:end_index]:
                     item = frame_map.get(frame_id)
                     if item is None:
                         continue
                     frame, file_path, img_label, loading_label, hash_label = item
-                    loading_label.destroy()
+                    try:
+                        if loading_label.winfo_exists():
+                            loading_label.destroy()
+                    except Exception:
+                        pass
 
                     # 해시 텍스트 위젯 업데이트 (글자별 색상)
                     if hash_label is not None:
@@ -1149,17 +1242,14 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                                     hash_label.insert("1.0", prefix, "same")
                                     diff_set = diff_masks.get(frame_id)
                                     if diff_set is not None and len(diff_set) > 0:
-                                        # 차이 나는 글자: 빨간색 굵게 / 동일: 파란색
                                         for i, ch in enumerate(hash_text):
                                             tag = "diff" if i in diff_set else "same"
                                             hash_label.insert("end", ch, tag)
                                     else:
-                                        # 차이 없음 (첫 번째 파일) 또는 비교 불가
                                         hash_label.insert("end", hash_text, "same")
                                 else:
                                     hash_label.insert("1.0", "해시: (조회 실패)", "diff")
                                 hash_label.config(state="disabled")
-                                # 래핑 줄 수에 맞춰 위젯 높이 자동 조절
                                 _autosize_hash_widget(hash_label)
                         except Exception:
                             pass
@@ -1176,12 +1266,20 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     except Exception:
                         err_label = tk.Label(frame, text=lang["ui"].get("preview_error", "미리보기를 로드할 수 없습니다."), fg="red")
                         err_label.pack(fill="x")
+
+                if end_index < len(items):
+                    try:
+                        win.after(1, lambda next_index=end_index: apply_images_chunk(next_index))
+                    except Exception:
+                        pass
+
             try:
-                win.after(0, apply_images)
+                win.after(0, apply_images_chunk)
             except Exception:
                 pass
 
-        threading.Thread(target=load_images_async, daemon=True).start()
+        # 위젯 생성은 UI 스레드에서 작은 청크로 수행하고, 완료 후 백그라운드 로딩 시작
+        _build_preview_frames(0)
 
     def show_selected_preview(event=None):
         """선택된 트리 항목의 그룹 미리보기 표시 (saved_groups 기준)"""
