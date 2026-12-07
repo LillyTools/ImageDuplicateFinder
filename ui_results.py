@@ -946,8 +946,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             visible_count = 0
             has_checked = False
             group_dirs = set()
-            # 이미 화면에 붙어 있는 자식은 재정렬하지 않는다.
-            attached_child_ids = set(tree.get_children(group_id))
 
             # 자식 항목 검사
             for child_id in child_ids:
@@ -960,8 +958,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
 
                 # 0. 폴더 체크 상태 필터 (체크된/체크해제된/전체 폴더)
                 if not _matches_folder_scope(path):
-                    if child_id in attached_child_ids:
-                        tree.detach(child_id)
+                    tree.detach(child_id)
                     continue
 
                 path_lower = path.lower()
@@ -978,12 +975,12 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 # 키워드 필터
                 match_keyword = not keyword or (keyword in path_lower)
                 if not match_keyword:
-                    if child_id in attached_child_ids:
-                        tree.detach(child_id)
+                    tree.detach(child_id)
                     continue
 
-                if child_id not in attached_child_ids:
-                    tree.reattach(child_id, group_id, "end")
+                # 필터 범위를 넓혔을 때에도 원래 파일 순서를 복원하기 위해
+                # 매칭된 항목은 saved_groups 순서대로 다시 붙인다.
+                tree.reattach(child_id, group_id, "end")
                 group_visible = True
                 visible_count += 1
 
