@@ -391,52 +391,37 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         return options
 
     def on_search_selected(event=None):
-        """드롭다운 선택 시 해당 결과 로드"""
+        """선택된 저장 결과를 백그라운드에서 로드한다."""
         selected = search_combo.current()
-        if selected < 0 or not hasattr(search_combo, '_valid_options'):
+        if selected < 0 or not hasattr(search_combo, "_valid_options"):
             return
         item = search_combo._valid_options[selected]
         source_type, method, hash_size, aspect_ratio_tol, tolerance = item[1], item[2], item[3], item[4], item[5]
 
-        # 실시간(진행 중) 선택 - 현재 검사 중인 옵션 기준
         if source_type == "live":
-            groups = get_duplicate_groups()
-            if groups:
-                _populate_tree(groups, live_label=True)
-                is_live_mode["value"] = True
-                current_hash_opts["method"] = None
-                current_hash_opts["hash_size"] = None
-                current_hash_opts["aspect_ratio_tol"] = None
-                current_hash_opts["tolerance"] = None
+            _load_result_async(get_duplicate_groups, "live")
             return
 
-        # JSON 파일 선택 - 해당 결과의 method/hash_size 기준
         if source_type == "json":
             from results import _load_groups_from_json, duplicate_results_json_path
             json_path = duplicate_results_json_path(method, hash_size, aspect_ratio_tol, tolerance)
-            groups = _load_groups_from_json(json_path, method, hash_size, aspect_ratio_tol, tolerance, populate_pairs=False)
-            if groups:
-                _populate_tree(groups, live_label=False)
-                is_live_mode["value"] = False
-                current_hash_opts["method"] = method
-                current_hash_opts["hash_size"] = hash_size
-                current_hash_opts["aspect_ratio_tol"] = aspect_ratio_tol
-                current_hash_opts["tolerance"] = tolerance
+            _load_result_async(
+                lambda: _load_groups_from_json(
+                    json_path, method, hash_size, aspect_ratio_tol, tolerance,
+                    populate_pairs=False,
+                ),
+                "saved",
+                (method, hash_size, aspect_ratio_tol, tolerance),
+            )
             return
 
-        # DB 테이블 선택 - 해당 결과의 method/hash_size 기준
         if source_type == "db":
             from comparator import load_duplicate_results_from_db
-            groups = load_duplicate_results_from_db(method, hash_size, populate_pairs=False)
-            if groups:
-                _populate_tree(groups, live_label=False)
-                is_live_mode["value"] = False
-                current_hash_opts["method"] = method
-                current_hash_opts["hash_size"] = hash_size
-                current_hash_opts["aspect_ratio_tol"] = None
-                current_hash_opts["tolerance"] = None
-
-    search_combo.bind("<<ComboboxSelected>>", on_search_selected)
+            _load_result_async(
+                lambda: load_duplicate_results_from_db(method, hash_size, populate_pairs=False),
+                "saved",
+                (method, hash_size, None, None),
+            )
 
     button_bar = tk.Frame(win)
     button_bar.pack(side="top", fill="x")
@@ -456,6 +441,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     _deleted_group_ids = set()
     _filter_job_id = {"id": None}
     _filter_generation = {"value": 0}
+    _result_load_generation = {"value": 0}
 
     def update_status_bar():
         """마지막 필터 계산 결과와 체크 캐시로 상태표시줄을 갱신한다."""
@@ -843,6 +829,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         nonlocal saved_groups, all_group_tree_nodes
         _cancel_chunk_job()
         _cancel_filter_job()
+        _result_load_generation["value"] += 1
         _refresh_checked_folders()
         saved_groups = [list(g) for g in groups] if groups else []
         tree.delete(*tree.get_children())
@@ -1119,23 +1106,89 @@ def show_duplicate_results_window(root, lang, folder_list=None):
 
         _path_filter_after_id["id"] = win.after(180, _run_filter)
 
+    def _load_result_async(loader, source_type, hash_options=None):
+        """JSON/DB 결과를 백그라운드에서 읽고 UI 스레드에서만 위젯을 갱신한다."""
+        _result_load_generation["value"] += 1
+        generation = _result_load_generation["value"]
+        status_bar.config(text="중복 결과 불러오는 중…")
+
+        def worker():
+            groups = None
+            error_text = None
+            try:
+                groups = loader()
+            except Exception as exc:
+                error_text = str(exc)
+
+            def apply_result():
+                if generation != _result_load_generation["value"]:
+                    return
+                try:
+                    if not win.winfo_exists():
+                        return
+                except Exception:
+                    return
+
+                if error_text is not None:
+                    logger.error(f"[결과창] 결과 로드 실패: {error_text}")
+                    status_bar.config(text="결과 로드 실패")
+                    return
+                if not groups:
+                    status_bar.config(text="중복 결과가 없습니다.")
+                    if source_type == "default":
+                        messagebox.showinfo(
+                            lang["ui"].get("info", "정보"),
+                            lang["ui"].get("no_saved_results", "저장된 중복 검색 결과가 없습니다."),
+                            parent=win,
+                        )
+                        win.lift()
+                        win.focus_force()
+                    return
+
+                _populate_tree(groups, live_label=(source_type == "live"))
+                if source_type == "live":
+                    is_live_mode["value"] = True
+                    current_hash_opts.update({
+                        "method": None,
+                        "hash_size": None,
+                        "aspect_ratio_tol": None,
+                        "tolerance": None,
+                    })
+                elif source_type == "default":
+                    is_live_mode["value"] = False
+                    current_hash_opts.update({
+                        "method": None,
+                        "hash_size": None,
+                        "aspect_ratio_tol": None,
+                        "tolerance": None,
+                    })
+                else:
+                    is_live_mode["value"] = False
+                    current_hash_opts.update({
+                        "method": hash_options[0],
+                        "hash_size": hash_options[1],
+                        "aspect_ratio_tol": hash_options[2],
+                        "tolerance": hash_options[3],
+                    })
+
+            try:
+                win.after(0, apply_result)
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def load_results():
-        """저장된 결과를 로드하여 복사본으로 작업"""
+        """현재 설정의 저장 결과를 백그라운드에서 로드한다."""
         method, hash_size, aspect_ratio_tol, tolerance = resolve_search_options()
-        groups = load_duplicate_results_json(method, hash_size, aspect_ratio_tol, tolerance, populate_pairs=False)
-        if groups is None:
-            messagebox.showinfo(lang["ui"].get("info", "정보"), lang["ui"].get("no_saved_results", "저장된 중복 검색 결과가 없습니다."), parent=win)
-            win.lift()
-            win.focus_force()
-            return []
-        is_live_mode["value"] = False
-        # 현재 config 기준 결과이므로 해시 옵션 리셋 (resolve_search_options() 사용)
-        current_hash_opts["method"] = None
-        current_hash_opts["hash_size"] = None
-        current_hash_opts["aspect_ratio_tol"] = None
-        current_hash_opts["tolerance"] = None
-        _populate_tree(groups, live_label=False)
-        return saved_groups
+        _load_result_async(
+            lambda: load_duplicate_results_json(
+                method, hash_size, aspect_ratio_tol, tolerance,
+                populate_pairs=False,
+            ),
+            "default",
+        )
+        return []
 
     def _get_file_hash_text(file_path):
         """
@@ -1765,6 +1818,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         nonlocal saved_groups, all_group_tree_nodes
         _cancel_chunk_job()
         _cancel_filter_job()
+        _result_load_generation["value"] += 1
         _refresh_checked_folders()
 
         checked_paths = set()
