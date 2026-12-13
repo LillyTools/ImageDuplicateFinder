@@ -182,12 +182,12 @@
 - Python 3.8 이상
 - Windows (tkinterdnd2 라이브러리 기반)
 
-### Windows - 패키지 설치/업데이트 (`update.bat`)
-프로젝트 폴더의 **`update.bat`** 파일을 더블클릭하면  
+### Windows - 패키지 설치/업데이트 (`Build.bat` / `update.bat`)
+프로젝트 폴더의 **`Build.bat`** 또는 **`update.bat`** 파일을 더블클릭하면  
 `requirements.txt`에 정의된 모든 패키지를 자동 설치 및 업데이트합니다.
 
 ```bat
-:: update.bat 내부 동작
+:: Build.bat / update.bat 내부 동작
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
