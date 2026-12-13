@@ -158,7 +158,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     path_filter_var = tk.StringVar()
     path_filter_entry = tk.Entry(control_bar, textvariable=path_filter_var, width=20)
     path_filter_entry.pack(side="left", padx=(0, 5))
-    path_filter_entry.bind("<KeyRelease>", lambda e: _apply_path_filter())
+    path_filter_entry.bind("<KeyRelease>", lambda e: _schedule_path_filter())
 
     # 최소 항목수 필터 (그룹당 표시 항목 수가 X개 이상인 그룹만 표시)
     tk.Label(control_bar, text="최소 항목수:").pack(side="left", padx=(5, 2))
@@ -270,98 +270,114 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         return result
 
     def refresh_search_list():
-        """DB 테이블 + JSON 파일 + 진행 중(Live) 검색 결과 목록 조회 (건수 계산 없음)"""
+        """검색 결과 목록 조회. 표준 파일명에서 옵션을 먼저 읽어 대용량 JSON 역직렬화를 피한다."""
         import glob
+        import re
         options = []
         seen = set()
 
-        # 0. 진행 중이면 "실시간 (진행 중)" 항목 최상단 추가
         if not is_stop_requested():
-            try:
-                options.append(("[실시간] (진행 중)", "live", None, None, None, None))
-            except Exception:
-                pass
+            options.append(("[실시간] (진행 중)", "live", None, None, None, None))
 
-        # 1. JSON 파일에서 추출 (예: duplicate_results_ahash_h16_ratio0p01_tol0p0039.json)
+        # results.py가 생성하는 파일명에 검색 옵션이 이미 들어 있으므로,
+        # 표준 파일은 JSON 본문을 열지 않고 파일명만 파싱한다.
+        filename_pattern = re.compile(
+            r"^duplicate_results_(?P<method>.+)_h(?P<hash_size>\d+)"
+            r"_ratio(?P<ratio>\d+(?:p\d+)?)_tol(?P<tolerance>-?\d+)$"
+        )
         for json_path in glob.glob("duplicate_results_*.json"):
-            # 1-a. JSON 파일 내부의 search_options 값을 우선 사용 (모든 옵션 표시)
-            try:
-                with open(json_path, "r", encoding="utf-8") as fh:
-                    _data = json.load(fh)
-                _search_opts = (_data or {}).get("search_options", {}) or {}
-                _method = _search_opts.get("method")
-                _hash_size = _search_opts.get("hash_size")
-                _ratio = _search_opts.get("aspect_ratio_tol")
-                _tol = _search_opts.get("tolerance", -1)
+            basename = os.path.splitext(os.path.basename(json_path))[0]
+            match = filename_pattern.match(basename)
+            if match:
                 try:
-                    _tol = int(_tol)
-                except Exception:
-                    _tol = -1
-                if _method and _hash_size is not None:
-                    key = (_method, _hash_size, _ratio, _tol)
+                    method = match.group("method")
+                    hash_size = int(match.group("hash_size"))
+                    aspect_ratio_tol = float(match.group("ratio").replace("p", "."))
+                    tolerance = int(match.group("tolerance"))
+                    key = (method, hash_size, aspect_ratio_tol, tolerance)
                     if key not in seen:
                         seen.add(key)
                         options.append(
-                            (f"{_method} / hash_size={_hash_size} / aspect_ratio_tol={_ratio} / tolerance={_tol}",
-                             "json", _method, _hash_size, _ratio, _tol)
+                            (f"{method} / hash_size={hash_size} / aspect_ratio_tol={aspect_ratio_tol} / tolerance={tolerance}",
+                             "json", method, hash_size, aspect_ratio_tol, tolerance)
+                        )
+                    continue
+                except (TypeError, ValueError):
+                    pass
+
+            # 비표준 파일명만 호환성을 위해 JSON 메타데이터를 읽는다.
+            try:
+                with open(json_path, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                search_opts = (data or {}).get("search_options", {}) or {}
+                method = search_opts.get("method")
+                hash_size = search_opts.get("hash_size")
+                ratio = search_opts.get("aspect_ratio_tol")
+                try:
+                    tolerance = int(search_opts.get("tolerance", -1))
+                except (TypeError, ValueError):
+                    tolerance = -1
+                if method and hash_size is not None:
+                    key = (method, int(hash_size), ratio, tolerance)
+                    if key not in seen:
+                        seen.add(key)
+                        options.append(
+                            (f"{method} / hash_size={hash_size} / aspect_ratio_tol={ratio} / tolerance={tolerance}",
+                             "json", method, int(hash_size), ratio, tolerance)
                         )
                     continue
             except Exception:
                 pass
-            # 1-b. search_options가 없거나 파싱 실패 시 파일명 파싱으로 폴백
+
+            # 오래된/비정형 파일명 호환 폴백
             try:
-                basename = os.path.splitext(os.path.basename(json_path))[0]
                 parts = basename.split("_")
-                # parts: ["duplicate", "results", method, "h{hash_size}", "ratio{ratio}", "tol{tolerance}"]
                 if len(parts) >= 6 and parts[0] == "duplicate" and parts[1] == "results":
                     method = parts[2]
-                    hash_size_str = parts[3]
-                    ratio_str = parts[4]
-                    tol_str = parts[5]
-                    if hash_size_str.startswith("h") and ratio_str.startswith("ratio") and tol_str.startswith("tol"):
-                        hash_size = int(hash_size_str[1:])
-                        aspect_ratio_tol = float(ratio_str[5:].replace("p", "."))
-                        tolerance = int(tol_str[3:])
-                        key = (method, hash_size, aspect_ratio_tol, tolerance)
+                    hash_part, ratio_part, tolerance_part = parts[3:6]
+                    if hash_part.startswith("h") and ratio_part.startswith("ratio") and tolerance_part.startswith("tol"):
+                        hash_size = int(hash_part[1:])
+                        ratio = float(ratio_part[5:].replace("p", "."))
+                        tolerance = int(tolerance_part[3:])
+                        key = (method, hash_size, ratio, tolerance)
                         if key not in seen:
                             seen.add(key)
-                            # 파일명에 groups 건수는 표시하지 않음 (로드 시 계산)
                             options.append(
-                                (f"{method} / hash_size={hash_size} / aspect_ratio_tol={aspect_ratio_tol} / tolerance={tolerance}",
-                                 "json", method, hash_size, aspect_ratio_tol, tolerance)
+                                (f"{method} / hash_size={hash_size} / aspect_ratio_tol={ratio} / tolerance={tolerance}",
+                                 "json", method, hash_size, ratio, tolerance)
                             )
             except Exception:
                 pass
 
-        # 2. DB 테이블에서 (method, hash_size) 추출 (JSON에 없는 것만)
+        # DB 테이블에서는 JSON 목록에 없는 (method, hash_size) 조합만 추가한다.
         try:
             from ui_cache import _get_all_table_names
             from database import db_lock
             import sqlite3
             from compare import DB_FILE
+            json_keys = {
+                (opt[2], opt[3])
+                for opt in options
+                if opt[1] == "json"
+            }
             db_options = []
-            # db_lock을 짧은 타임아웃(5초)으로 시도 — 정리 작업 등으로 락 점유 중이면 건너뜀
             if db_lock.acquire(timeout=5):
                 try:
-                    conn = sqlite3.connect(DB_FILE, timeout=5)
-                    cur = conn.cursor()
-                    tables = _get_all_table_names(cur, "duplicate_results")
-                    for table in tables:
-                        parts = table.split("_", 3)
-                        if len(parts) >= 4:
-                            method = parts[2]
-                            try:
-                                hash_size = int(parts[3])
-                                # JSON에서 이미 처리된 (method, hash_size)는 제외
-                                json_keys = {(m, h) for (_, t, m, h, *_ ) in options if t == "json"}
+                    with sqlite3.connect(DB_FILE, timeout=5) as conn:
+                        cur = conn.cursor()
+                        for table in _get_all_table_names(cur, "duplicate_results"):
+                            parts = table.split("_", 3)
+                            if len(parts) >= 4:
+                                method = parts[2]
+                                try:
+                                    hash_size = int(parts[3])
+                                except ValueError:
+                                    continue
                                 if (method, hash_size) not in json_keys:
                                     db_options.append(
                                         (f"[DB] {method} / hash_size={hash_size}",
                                          "db", method, hash_size, None, None)
                                     )
-                            except ValueError:
-                                pass
-                    conn.close()
                 finally:
                     db_lock.release()
             else:
@@ -429,19 +445,24 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     status_bar = tk.Label(win, text="그룹: 0 | 항목: 0 | 체크: 0", anchor="w", relief="sunken")
     status_bar.pack(side="bottom", fill="x")
 
+    # 체크 상태와 필터 결과를 Python 자료구조에 보관해 상태표시줄 갱신 때
+    # 대량의 Tcl Treeview 조회가 반복되지 않도록 한다.
+    _checked_item_ids = set()
+    _visible_group_ids = set()
+    _visible_children_by_group = {}
+    _visible_item_count = {"value": 0}
+
     def update_status_bar():
-        """상태표시줄 업데이트 (필터 적용 후 실제로 표시된 그룹/항목만 카운트)"""
-        visible_groups = tree.get_children()          # detach된 그룹 제외
-        group_count = len(visible_groups)
-        item_count = sum(
-            len(tree.get_children(gid)) for gid in visible_groups
-        )
-        checked_count = sum(
-            1 for gid in visible_groups
-            if is_checked(gid) or any(
-                is_checked(cid) for cid in tree.get_children(gid)
-            )
-        )
+        """마지막 필터 계산 결과와 체크 캐시로 상태표시줄을 갱신한다."""
+        group_count = len(_visible_group_ids)
+        item_count = _visible_item_count["value"]
+        checked_count = 0
+        for group_id in _visible_group_ids:
+            if group_id in _checked_item_ids or any(
+                child_id in _checked_item_ids
+                for child_id in _visible_children_by_group.get(group_id, ())
+            ):
+                checked_count += 1
         status_bar.config(
             text=f"그룹: {group_count} | 항목: {item_count} | 체크: {checked_count}"
         )
@@ -576,10 +597,15 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         return method, hash_size, aspect_ratio_tol, tolerance
 
     def is_checked(item_id):
-        return tree.set(item_id, "checked") == "☑"
+        return item_id in _checked_item_ids
 
     def set_checked(item_id, checked):
-        tree.set(item_id, "checked", "☑" if checked else "☐")
+        if checked:
+            _checked_item_ids.add(item_id)
+        else:
+            _checked_item_ids.discard(item_id)
+        if tree.exists(item_id):
+            tree.set(item_id, "checked", "☑" if checked else "☐")
 
     def toggle_checked(item_id):
         # 체크 작업 중 실시간 새로고침이 방해하지 않도록 5초간 갱신 유예
@@ -808,15 +834,17 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             _chunk_job_id["id"] = None
 
     def _populate_tree(groups, live_label=False):
-        """트리를 groups 데이터로 채우고 saved_groups 동기화 (청크 분할 주입으로 UI 프리징 방지)"""
+        """파일 행 수 기준으로 분할 주입하고, 전체 필터는 주입 완료 후 한 번만 적용한다."""
         nonlocal saved_groups, all_group_tree_nodes
         _cancel_chunk_job()
-        # 폴더창의 체크 상태가 바뀌었을 수 있으므로 매번 최신 상태로 재읽기
         _refresh_checked_folders()
-        # (폴더 체크 필터는 데이터 레벨이 아닌 _apply_path_filter에서 동적 적용)
         saved_groups = [list(g) for g in groups] if groups else []
         tree.delete(*tree.get_children())
         all_group_tree_nodes.clear()
+        _checked_item_ids.clear()
+        _visible_group_ids.clear()
+        _visible_children_by_group.clear()
+        _visible_item_count["value"] = 0
 
         if not saved_groups:
             update_status_bar()
@@ -824,135 +852,197 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             return
 
         label_suffix = " (실시간)" if live_label else ""
-        total_len = len(saved_groups)
-        chunk_size = 200  # 한 번에 200그룹씩 주입
+        total_groups = len(saved_groups)
+        total_items = sum(len(group) for group in saved_groups)
+        chunk_size = 300
+        cursor = {"group": 0, "item": 0, "parent": None, "children": None}
         first_item = [None]
+        inserted_total = {"value": 0}
+        first_chunk = {"value": True}
 
-        def _insert_chunk(start_idx):
-            end_idx = min(start_idx + chunk_size, total_len)
-            for i in range(start_idx, end_idx):
-                group = saved_groups[i]
-                gi = i + 1
-                parent_id = tree.insert("", "end", text=f"Group {gi}{label_suffix}", values=("☐", len(group), ""), open=True, tags=("group", i))
-                child_ids = []
-                for file_path in group:
-                    child_id = tree.insert(parent_id, "end", text=os.path.basename(file_path), values=("☐", "", file_path), tags=("item",), open=False)
-                    child_ids.append(child_id)
+        def _insert_chunk():
+            inserted = 0
+            while cursor["group"] < total_groups and inserted < chunk_size:
+                group_index = cursor["group"]
+                group = saved_groups[group_index]
+
+                if cursor["parent"] is None:
+                    parent_id = tree.insert(
+                        "", "end",
+                        text=f"Group {group_index + 1}{label_suffix}",
+                        values=("☐", len(group), ""),
+                        open=True,
+                        tags=("group", group_index),
+                    )
+                    child_ids = []
+                    all_group_tree_nodes.append((parent_id, child_ids))
+                    cursor["parent"] = parent_id
+                    cursor["children"] = child_ids
+
+                # 빈 그룹도 안전하게 다음 그룹으로 넘긴다.
+                if not group:
+                    cursor["group"] += 1
+                    cursor["item"] = 0
+                    cursor["parent"] = None
+                    cursor["children"] = None
+                    continue
+
+                while cursor["item"] < len(group) and inserted < chunk_size:
+                    file_path = group[cursor["item"]]
+                    child_id = tree.insert(
+                        cursor["parent"], "end",
+                        text=os.path.basename(file_path),
+                        values=("☐", "", file_path),
+                        tags=("item",),
+                        open=False,
+                    )
+                    cursor["children"].append(child_id)
                     if first_item[0] is None:
                         first_item[0] = child_id
-                all_group_tree_nodes.append((parent_id, child_ids))
+                    cursor["item"] += 1
+                    inserted += 1
+                    inserted_total["value"] += 1
 
-            # 첫 번째 청크 삽입 직후 즉시 미리보기 및 선택 설정 (초기 응답성)
-            if start_idx == 0 and saved_groups:
+                if cursor["item"] >= len(group):
+                    cursor["group"] += 1
+                    cursor["item"] = 0
+                    cursor["parent"] = None
+                    cursor["children"] = None
+
+            if first_chunk["value"]:
+                first_chunk["value"] = False
                 display_preview_for_group(saved_groups[0])
                 if first_item[0] is not None:
                     tree.selection_set(first_item[0])
                     tree.focus(first_item[0])
 
-            _apply_path_filter()
-            update_status_bar()
-
-            # 남은 청크가 있으면 다음 프레임에 예약
-            if end_idx < total_len:
-                _chunk_job_id["id"] = win.after(1, lambda: _insert_chunk(end_idx))
+            if cursor["group"] < total_groups:
+                status_bar.config(
+                    text=f"결과 표시 중… {inserted_total['value']:,} / {total_items:,} 항목"
+                )
+                _chunk_job_id["id"] = win.after(1, _insert_chunk)
             else:
                 _chunk_job_id["id"] = None
+                # 이전 청크까지 다시 훑는 작업은 마지막에 딱 한 번만 수행한다.
+                _apply_path_filter()
+                update_status_bar()
 
-        _insert_chunk(0)
+        _insert_chunk()
 
     def _apply_path_filter():
-        """파일 경로 필터 + 폴더 모드 드롭다운 + 그룹 체크 상태 라디오버튼 + 폴더 체크 상태 필터 + 최소 항목수 + 비트차이에 따라 트리 항목 표시/숨김"""
+        """캐시된 경로/체크 상태로 필터를 계산하고 실제 표시 상태가 바뀐 노드만 갱신한다."""
         keyword = path_filter_var.get().strip().lower()
         view_mode = group_view_var.get() if "group_view_var" in dir() else "all"
         folder_mode = folder_filter_var.get() if "folder_filter_var" in dir() else "전체 보기"
         folder_scope = folder_scope_var.get() if "folder_scope_var" in dir() else "checked"
-        # 최소 항목수 파싱 (비어있거나 숫자가 아니면 0 = 필터 없음)
         try:
-            min_count = int(min_count_var.get().strip()) if min_count_var.get().strip() else 0
+            min_text = min_count_var.get().strip()
+            min_count = int(min_text) if min_text else 0
         except (ValueError, TypeError):
             min_count = 0
 
         def _matches_folder_scope(file_path):
-            """현재 폴더 체크 상태 필터(checked/unchecked/all)에 파일이 속하는지 판정"""
             if folder_scope == "all":
                 return True
             try:
                 in_checked = _is_in_checked_folder(file_path)
             except Exception:
                 in_checked = True
-            if folder_scope == "checked":
-                return in_checked
-            # unchecked
-            return not in_checked
+            return in_checked if folder_scope == "checked" else not in_checked
 
-        # 라이브 갱신 등으로 트리가 재구성되는 동안 all_group_tree_nodes에 이미
-        # 삭제된(존재하지 않는) 노드가 남을 수 있으므로, 각 노드 존재 여부를 확인하며
-        # 건너뛴다. (스냅샷 순회로 순회 중 리스트가 clear()되어도 안전)
-        for group_id, child_ids in list(all_group_tree_nodes):
-            # 그룹 노드가 이미 삭제되었으면 해당 그룹은 건너뜀
-            if not tree.exists(group_id):
+        attached_groups = set(tree.get_children())
+        visible_groups = set()
+        visible_children_by_group = {}
+        visible_item_count = 0
+
+        # all_group_tree_nodes와 saved_groups는 같은 인덱스를 유지한다.
+        # 파일 경로는 Python 데이터에서 직접 가져와 매 항목별 Tcl 조회를 제거한다.
+        for group_index, (group_id, child_ids) in enumerate(all_group_tree_nodes):
+            if group_index >= len(saved_groups) or not tree.exists(group_id):
                 continue
-            group_visible = False
+
+            group = saved_groups[group_index]
+            attached_children = set(tree.get_children(group_id))
+            group_dirs = set()
+            matched_children = []
             visible_count = 0
             has_checked = False
-            group_dirs = set()
 
-            # 자식 항목 검사
-            for child_id in child_ids:
-                if not tree.exists(child_id):
-                    continue
-                try:
-                    path = tree.set(child_id, "path") or ""
-                except Exception:
-                    continue
-
-                # 0. 폴더 체크 상태 필터 (체크된/체크해제된/전체 폴더)
+            for child_index, (child_id, path) in enumerate(zip(child_ids, group)):
                 if not _matches_folder_scope(path):
-                    tree.detach(child_id)
+                    if child_id in attached_children:
+                        tree.detach(child_id)
+                        attached_children.discard(child_id)
                     continue
 
-                path_lower = path.lower()
                 if path:
                     group_dirs.add(os.path.dirname(path))
-
-                try:
-                    is_chk = is_checked(child_id)
-                except Exception:
-                    is_chk = False
-                if is_chk:
+                if child_id in _checked_item_ids:
                     has_checked = True
 
-                # 키워드 필터
-                match_keyword = not keyword or (keyword in path_lower)
-                if not match_keyword:
+                matches_keyword = not keyword or keyword in path.lower()
+                if matches_keyword:
+                    matched_children.append(child_id)
+                    visible_count += 1
+                    if child_id not in attached_children:
+                        # 원래 파일 순서를 유지하도록 원래 인덱스에 복원한다.
+                        tree.reattach(child_id, group_id, child_index)
+                        attached_children.add(child_id)
+                elif child_id in attached_children:
                     tree.detach(child_id)
-                    continue
+                    attached_children.discard(child_id)
 
-                tree.reattach(child_id, group_id, "end")
-                group_visible = True
-                visible_count += 1
+            match_view = (
+                view_mode == "all"
+                or (view_mode == "has_checked" and has_checked)
+                or (view_mode == "no_checked" and not has_checked)
+            )
+            match_folder = (
+                folder_mode == "전체 보기"
+                or (folder_mode == "폴더 간 중복만" and len(group_dirs) > 1)
+                or (folder_mode == "폴더 내 중복만" and len(group_dirs) == 1)
+            )
+            group_is_visible = (
+                visible_count > 0
+                and visible_count >= min_count
+                and match_view
+                and match_folder
+            )
 
-            # 1. 라디오버튼 보기 모드 필터 (체크 여부)
-            match_view = True
-            if view_mode == "has_checked":
-                match_view = has_checked
-            elif view_mode == "no_checked":
-                match_view = not has_checked
-
-            # 2. 폴더 필터 (전체 보기 / 폴더 간 중복만 / 폴더 내 중복만)
-            match_folder = True
-            if folder_mode == "폴더 간 중복만":
-                match_folder = (len(group_dirs) > 1)
-            elif folder_mode == "폴더 내 중복만":
-                match_folder = (len(group_dirs) == 1)
-
-            # 그룹에 표시할 항목이 없거나 조건에 맞지 않으면 그룹 전체 detach, 맞으면 reattach
-            if not group_visible or not match_view or not match_folder or visible_count < min_count:
+            if group_is_visible:
+                visible_groups.add(group_id)
+                visible_children_by_group[group_id] = matched_children
+                visible_item_count += visible_count
+                if group_id not in attached_groups:
+                    tree.reattach(group_id, "", group_index)
+                    attached_groups.add(group_id)
+            elif group_id in attached_groups:
                 tree.detach(group_id)
-            else:
-                tree.reattach(group_id, "", "end")
+                attached_groups.discard(group_id)
 
+        _visible_group_ids.clear()
+        _visible_group_ids.update(visible_groups)
+        _visible_children_by_group.clear()
+        _visible_children_by_group.update(visible_children_by_group)
+        _visible_item_count["value"] = visible_item_count
         update_status_bar()
+
+    _path_filter_after_id = {"id": None}
+
+    def _schedule_path_filter():
+        """빠른 연속 키 입력은 180ms 동안 모아 마지막 입력에 대해서만 필터링한다."""
+        current_id = _path_filter_after_id["id"]
+        if current_id is not None:
+            try:
+                win.after_cancel(current_id)
+            except Exception:
+                pass
+
+        def _run_filter():
+            _path_filter_after_id["id"] = None
+            _apply_path_filter()
+
+        _path_filter_after_id["id"] = win.after(180, _run_filter)
 
     def load_results():
         """저장된 결과를 로드하여 복사본으로 작업"""
@@ -997,34 +1087,51 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         except Exception:
             pass
 
-    def display_preview_for_group(group):
+    def display_preview_for_group(group, offset=0):
         """
-        그룹 미리보기 표시 (비동기 이미지 로드).
-
-        개선 사항:
-        - 헤더/프레임은 UI 스레드에서 즉시 생성 → 클릭 반응 즉시
-        - 이미지 디코딩/리사이즈는 백그라운드 스레드에서 수행 → UI 블로킹 없음
-        - ImageTk.PhotoImage 생성은 Tk 스레드 안전성을 위해 win.after로 UI 스레드에 위임
-        - 세대(generation) 카운터로 연속 클릭 시 마지막 요청만 반영
-        - _preview_image_cache로 같은 파일 재표시 시 즉시 로드
+        그룹 미리보기 표시.
+        한 페이지에 최대 20개만 위젯/이미지로 만들고, 다음 페이지는 사용자가 요청할 때 생성한다.
         """
         nonlocal preview_images
         for child in preview_inner.winfo_children():
             child.destroy()
         preview_images = []
-        preview_canvas.yview_moveto(0)  # 스크롤 위치 초기화
+        preview_canvas.yview_moveto(0)
 
         if not group:
             return
 
-        # 새 세대 증가 (이전 백그라운드 로드 무효화)
         _preview_generation["value"] += 1
         generation = _preview_generation["value"]
+        page_size = 20
+        offset = max(0, min(int(offset), max(0, len(group) - 1)))
+        page_files = group[offset:offset + page_size]
+        page_end = offset + len(page_files)
 
-        # 각 파일의 프레임/헤더를 즉시 생성
+        if len(group) > page_size:
+            nav = tk.Frame(preview_inner)
+            nav.pack(fill="x", padx=4, pady=4)
+            tk.Label(
+                nav,
+                text=f"미리보기 {offset + 1:,}-{page_end:,} / {len(group):,}개",
+                anchor="w",
+            ).pack(side="left")
+            tk.Button(
+                nav,
+                text="이전",
+                state="normal" if offset > 0 else "disabled",
+                command=lambda g=group, o=offset: display_preview_for_group(g, max(0, o - page_size)),
+            ).pack(side="right", padx=(2, 0))
+            tk.Button(
+                nav,
+                text="다음",
+                state="normal" if page_end < len(group) else "disabled",
+                command=lambda g=group, o=page_end: display_preview_for_group(g, o),
+            ).pack(side="right", padx=(2, 0))
+
         show_hash = show_hash_var.get()
-        frame_map = {}  # frame_id -> (frame, file_path, img_label, hash_label)
-        for file_path in group:
+        frame_map = {}
+        for file_path in page_files:
             frame = tk.Frame(preview_inner, bd=1, relief="solid", padx=4, pady=4)
             frame.pack(fill="x", pady=2, padx=2)
 
@@ -1044,7 +1151,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             header_row.grid_columnconfigure(0, weight=0)
             header_row.grid_columnconfigure(1, weight=1)
 
-            # 해시 텍스트 위젯 (폴더경로 아래) - '해시 보여주기' 체크 시에만 생성
             hash_label = None
             if show_hash:
                 hash_label = tk.Text(
@@ -1056,50 +1162,52 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 )
                 hash_label.pack(fill="x")
                 hash_label.tag_configure("same", foreground="blue")
-                hash_label.tag_configure(
-                    "diff", foreground="red",
-                    font=("Consolas", 9, "bold"),
-                )
+                hash_label.tag_configure("diff", foreground="red", font=("Consolas", 9, "bold"))
                 hash_label.config(state="normal")
                 hash_label.insert("1.0", "해시: 계산 중...", "same")
                 hash_label.config(state="disabled")
 
             if not os.path.exists(file_path):
-                label = tk.Label(frame, text=lang["ui"].get("missing_file", "파일을 찾을 수 없습니다."), fg="red")
-                label.pack(fill="x")
+                tk.Label(
+                    frame,
+                    text=lang["ui"].get("missing_file", "파일을 찾을 수 없습니다."),
+                    fg="red",
+                ).pack(fill="x")
                 continue
 
-            # 로딩 표시 먼저
             loading_label = tk.Label(frame, text="로딩 중...", fg="gray")
             loading_label.pack(fill="x")
-
             img_label = tk.Label(frame)
             frame_map[id(frame)] = (frame, file_path, img_label, loading_label, hash_label)
 
         if not frame_map:
             return
 
-        # 백그라운드 스레드에서 이미지 디코딩/리사이즈 + 해시 계산 (UI 블로킹 방지)
         def load_images_async():
-            # ── Phase 1: 모든 해시 수집 + 이미지 준비 ──
-            items = []  # [(frame_id, pil_img_or_None, hash_text_or_None)]
+            items = []
             for frame_id, (frame, file_path, img_label, loading_label, hash_label) in frame_map.items():
                 if _preview_generation["value"] != generation:
                     return
-                hash_text = None
-                if hash_label is not None:
-                    hash_text = _get_file_hash_text(file_path)
+                hash_text = _get_file_hash_text(file_path) if hash_label is not None else None
                 try:
                     stat = os.stat(file_path)
                     cache_key = (file_path, stat.st_mtime, stat.st_size)
                     with _preview_image_cache_lock:
                         pil_img = _preview_image_cache.get(cache_key)
+                        if pil_img is not None:
+                            # dict 삽입 순서를 LRU 순서로 사용
+                            _preview_image_cache.pop(cache_key, None)
+                            _preview_image_cache[cache_key] = pil_img
                     if pil_img is None:
-                        pil_img = Image.open(file_path)
-                        pil_img.thumbnail((300, 300))
+                        with Image.open(file_path) as source_image:
+                            source_image.thumbnail((300, 300))
+                            pil_img = source_image.copy()
                         with _preview_image_cache_lock:
-                            if len(_preview_image_cache) > 200:
-                                _preview_image_cache.clear()
+                            while len(_preview_image_cache) >= 200:
+                                oldest_key = next(iter(_preview_image_cache), None)
+                                if oldest_key is None:
+                                    break
+                                _preview_image_cache.pop(oldest_key, None)
                             _preview_image_cache[cache_key] = pil_img
                 except Exception:
                     pil_img = None
@@ -1108,26 +1216,18 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             if _preview_generation["value"] != generation:
                 return
 
-            # ── Phase 2: 그룹 내 해시 차이 비트 계산 ──
-            # 첫 번째 유효 해시를 기준(reference)으로 삼고
-            # 각 위치별로 기준과 다른 글자만 표시
-            ref_hash = None
-            for _, _, h in items:
-                if h is not None:
-                    ref_hash = h
-                    break
-            diff_masks = {}  # frame_id -> set[int]  (다른 글자 인덱스)
+            ref_hash = next((h for _, _, h in items if h is not None), None)
+            diff_masks = {}
             if ref_hash is not None:
-                for frame_id, _, h in items:
-                    if h is not None and len(h) == len(ref_hash):
+                for frame_id, _, hash_text in items:
+                    if hash_text is not None and len(hash_text) == len(ref_hash):
                         diff_masks[frame_id] = {
-                            i for i, (a, b) in enumerate(zip(h, ref_hash))
+                            i for i, (a, b) in enumerate(zip(hash_text, ref_hash))
                             if a != b
                         }
                     else:
-                        diff_masks[frame_id] = None  # 비교 불가
+                        diff_masks[frame_id] = None
 
-            # ── Phase 3: UI 스레드에서 이미지 + 컬러 해시 표시 ──
             def apply_images():
                 if _preview_generation["value"] != generation:
                     return
@@ -1138,34 +1238,31 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     frame, file_path, img_label, loading_label, hash_label = item
                     loading_label.destroy()
 
-                    # 해시 텍스트 위젯 업데이트 (글자별 색상)
                     if hash_label is not None:
                         try:
                             if hash_label.winfo_exists():
                                 hash_label.config(state="normal")
                                 hash_label.delete("1.0", "end")
                                 if hash_text:
-                                    prefix = "해시: "
-                                    hash_label.insert("1.0", prefix, "same")
+                                    hash_label.insert("1.0", "해시: ", "same")
                                     diff_set = diff_masks.get(frame_id)
-                                    if diff_set is not None and len(diff_set) > 0:
-                                        # 차이 나는 글자: 빨간색 굵게 / 동일: 파란색
-                                        for i, ch in enumerate(hash_text):
-                                            tag = "diff" if i in diff_set else "same"
-                                            hash_label.insert("end", ch, tag)
+                                    if diff_set:
+                                        for i, char in enumerate(hash_text):
+                                            hash_label.insert(
+                                                "end", char,
+                                                "diff" if i in diff_set else "same",
+                                            )
                                     else:
-                                        # 차이 없음 (첫 번째 파일) 또는 비교 불가
                                         hash_label.insert("end", hash_text, "same")
                                 else:
                                     hash_label.insert("1.0", "해시: (조회 실패)", "diff")
                                 hash_label.config(state="disabled")
-                                # 래핑 줄 수에 맞춰 위젯 높이 자동 조절
                                 _autosize_hash_widget(hash_label)
                         except Exception:
                             pass
                     try:
                         if pil_img is None:
-                            raise Exception("load failed")
+                            raise RuntimeError("preview image load failed")
                         photo = ImageTk.PhotoImage(pil_img)
                         preview_images.append(photo)
                         img_label.configure(image=photo)
@@ -1174,8 +1271,12 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                         img_label.bind("<Double-1>", lambda event, path=file_path: open_file(path))
                         img_label.bind("<Button-3>", lambda event, path=file_path: open_folder_for_file(path))
                     except Exception:
-                        err_label = tk.Label(frame, text=lang["ui"].get("preview_error", "미리보기를 로드할 수 없습니다."), fg="red")
-                        err_label.pack(fill="x")
+                        tk.Label(
+                            frame,
+                            text=lang["ui"].get("preview_error", "미리보기를 로드할 수 없습니다."),
+                            fg="red",
+                        ).pack(fill="x")
+
             try:
                 win.after(0, apply_images)
             except Exception:
@@ -1294,26 +1395,26 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         _populate_tree(new_groups, live_label=False)
 
     def remove_selected_items():
-        """선택된 항목을 복사본에서 제거 (전체 트리 재구성을 하지 않는 증분 제거로 0.01초 즉시 처리)"""
+        """체크한 항목을 즉시 제거하고 필터/상태 캐시도 함께 정리한다."""
         checked_groups, checked_files = get_checked_items()
         if not checked_groups and not checked_files:
             return
 
-        # 1. 제거할 트리의 노드 ID들 수집
         tree_nodes_to_delete = set()
         group_indices_to_clear = set(checked_groups)
 
-        # 체크된 그룹 노드
         for group_idx in group_indices_to_clear:
             if 0 <= group_idx < len(all_group_tree_nodes):
-                parent_id, _ = all_group_tree_nodes[group_idx]
+                parent_id, child_ids = all_group_tree_nodes[group_idx]
                 tree_nodes_to_delete.add(parent_id)
+                _checked_item_ids.discard(parent_id)
+                for child_id in child_ids:
+                    _checked_item_ids.discard(child_id)
                 if group_idx < len(saved_groups):
-                    for p in saved_groups[group_idx]:
-                        deleted_paths.add(p)
+                    for path in saved_groups[group_idx]:
+                        deleted_paths.add(path)
                     saved_groups[group_idx] = []
 
-        # 체크된 개별 파일 노드
         for file_path, group_id in checked_files:
             group_idx = _get_group_index(group_id)
             if 0 <= group_idx < len(saved_groups):
@@ -1321,33 +1422,40 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     saved_groups[group_idx].remove(file_path)
                     deleted_paths.add(file_path)
 
-                # 그 그룹의 자식 노드 중 해당 파일 노드 찾기
                 for child_id in tree.get_children(group_id):
                     if tree.set(child_id, "path") == file_path:
                         tree_nodes_to_delete.add(child_id)
+                        _checked_item_ids.discard(child_id)
 
-                # 그룹 내 남아있는 파일이 1개 이하가 되면 해당 그룹 전체 제거 대상 추가
                 if len(saved_groups[group_idx]) <= 1:
                     tree_nodes_to_delete.add(group_id)
-                    for remaining_p in saved_groups[group_idx]:
-                        deleted_paths.add(remaining_p)
+                    _checked_item_ids.discard(group_id)
+                    for remaining_path in saved_groups[group_idx]:
+                        deleted_paths.add(remaining_path)
                     saved_groups[group_idx] = []
 
-        # 2. 트리에서 대상 노드만 빠르게 즉시 제거 (전체 리빌드 없음)
         for node_id in tree_nodes_to_delete:
             try:
                 tree.delete(node_id)
             except Exception:
                 pass
 
-        # 3. 비동기/배경으로 DB + JSON 파일 업데이트 (UI 동결 방지)
-        new_groups = [g for g in saved_groups if len(g) > 1]
+        # 증분 삭제로 제거된 Treeview ID가 다음 필터 작업에 남지 않도록 동기화한다.
+        for group_idx, (parent_id, child_ids) in enumerate(all_group_tree_nodes):
+            if parent_id in tree_nodes_to_delete:
+                all_group_tree_nodes[group_idx] = (parent_id, [])
+            else:
+                all_group_tree_nodes[group_idx] = (
+                    parent_id,
+                    [child_id for child_id in child_ids if child_id not in tree_nodes_to_delete],
+                )
+
+        new_groups = [group for group in saved_groups if len(group) > 1]
         threading.Thread(
             target=lambda: (_save_groups_to_db(new_groups), save_duplicate_groups_json(new_groups)),
             daemon=True
         ).start()
-
-        update_status_bar()
+        _apply_path_filter()
 
     def delete_selected_files():
         """선택된 파일을 실제로 삭제하고 복사본에서도 제거 (백그라운드 삭제 + 증분 제거)"""
@@ -1569,88 +1677,124 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         live_refresh_after_id["id"] = win.after(2000, refresh_live_groups)
 
     def _live_populate_tree(groups, live_label=False):
-        """실시간 갱신용 트리 구성 (청크 분할 및 선택 유지)"""
+        """실시간 갱신도 파일 행 수 기준으로 분할하고 기존 체크/선택 상태를 복원한다."""
         nonlocal saved_groups, all_group_tree_nodes
         _cancel_chunk_job()
-        # 폴더창의 체크 상태가 바뀌었을 수 있으므로 매번 최신 상태로 재읽기
         _refresh_checked_folders()
-        # (폴더 체크 필터는 데이터 레벨이 아닌 _apply_path_filter에서 동적 적용)
 
-        # 재구성 전 현재 체크 상태를 경로 기준으로 백업 (체크 초기화 방지)
         checked_paths = set()
-        for _group_id in tree.get_children():
-            for _child_id in tree.get_children(_group_id):
-                if is_checked(_child_id):
-                    _p = tree.set(_child_id, "path")
-                    if _p:
-                        checked_paths.add(_p)
-            if is_checked(_group_id):
-                for _child_id in tree.get_children(_group_id):
-                    _p = tree.set(_child_id, "path")
-                    if _p:
-                        checked_paths.add(_p)
+        for group_index, (group_id, child_ids) in enumerate(all_group_tree_nodes):
+            if group_index >= len(saved_groups):
+                break
+            group = saved_groups[group_index]
+            visible_children = set(_visible_children_by_group.get(group_id, ()))
+            for child_id, file_path in zip(child_ids, group):
+                if child_id in visible_children and (
+                    group_id in _checked_item_ids or child_id in _checked_item_ids
+                ):
+                    checked_paths.add(file_path)
 
         selected_preview_group = None
         selected = tree.selection()
         if selected:
             item_id = selected[0]
             parent_id = tree.parent(item_id)
-            if parent_id:
-                idx = _get_group_index(parent_id)
-            else:
-                idx = _get_group_index(item_id)
+            idx = _get_group_index(parent_id if parent_id else item_id)
             if 0 <= idx < len(saved_groups):
                 selected_preview_group = saved_groups[idx]
 
         saved_groups = [list(g) for g in groups] if groups else []
         tree.delete(*tree.get_children())
         all_group_tree_nodes.clear()
+        _checked_item_ids.clear()
+        _visible_group_ids.clear()
+        _visible_children_by_group.clear()
+        _visible_item_count["value"] = 0
 
         if not saved_groups:
             update_status_bar()
             return
 
         label_suffix = " (실시간)" if live_label else ""
-        total_len = len(saved_groups)
-        chunk_size = 200
+        total_groups = len(saved_groups)
+        total_items = sum(len(group) for group in saved_groups)
+        chunk_size = 300
+        cursor = {"group": 0, "item": 0, "parent": None, "children": None}
+        inserted_total = {"value": 0}
 
-        def _insert_live_chunk(start_idx):
-            end_idx = min(start_idx + chunk_size, total_len)
-            for i in range(start_idx, end_idx):
-                group = saved_groups[i]
-                gi = i + 1
-                parent_id = tree.insert("", "end", text=f"Group {gi}{label_suffix}", values=("☐", len(group), ""), open=True, tags=("group", i))
-                child_ids = []
-                for file_path in group:
-                    child_id = tree.insert(parent_id, "end", text=os.path.basename(file_path), values=("☐", "", file_path), tags=("item",), open=False)
-                    child_ids.append(child_id)
-                    # 경로 기준으로 이전 체크 상태 복원
+        def _insert_live_chunk():
+            inserted = 0
+            while cursor["group"] < total_groups and inserted < chunk_size:
+                group_index = cursor["group"]
+                group = saved_groups[group_index]
+
+                if cursor["parent"] is None:
+                    parent_id = tree.insert(
+                        "", "end",
+                        text=f"Group {group_index + 1}{label_suffix}",
+                        values=("☐", len(group), ""),
+                        open=True,
+                        tags=("group", group_index),
+                    )
+                    child_ids = []
+                    all_group_tree_nodes.append((parent_id, child_ids))
+                    cursor["parent"] = parent_id
+                    cursor["children"] = child_ids
+
+                if not group:
+                    cursor["group"] += 1
+                    cursor["item"] = 0
+                    cursor["parent"] = None
+                    cursor["children"] = None
+                    continue
+
+                while cursor["item"] < len(group) and inserted < chunk_size:
+                    file_path = group[cursor["item"]]
+                    child_id = tree.insert(
+                        cursor["parent"], "end",
+                        text=os.path.basename(file_path),
+                        values=("☐", "", file_path),
+                        tags=("item",),
+                        open=False,
+                    )
+                    cursor["children"].append(child_id)
                     if file_path in checked_paths:
                         set_checked(child_id, True)
-                # 그룹의 모든 자식이 체크되었으면 그룹도 체크
-                if child_ids and all(is_checked(cid) for cid in child_ids):
-                    set_checked(parent_id, True)
-                all_group_tree_nodes.append((parent_id, child_ids))
+                    cursor["item"] += 1
+                    inserted += 1
+                    inserted_total["value"] += 1
 
-            _apply_path_filter()
-            update_status_bar()
+                if cursor["item"] >= len(group):
+                    child_ids = cursor["children"]
+                    if child_ids and all(child_id in _checked_item_ids for child_id in child_ids):
+                        set_checked(cursor["parent"], True)
+                    cursor["group"] += 1
+                    cursor["item"] = 0
+                    cursor["parent"] = None
+                    cursor["children"] = None
 
-            if end_idx < total_len:
-                _chunk_job_id["id"] = win.after(1, lambda: _insert_live_chunk(end_idx))
+            if cursor["group"] < total_groups:
+                status_bar.config(
+                    text=f"실시간 결과 갱신 중… {inserted_total['value']:,} / {total_items:,} 항목"
+                )
+                _chunk_job_id["id"] = win.after(1, _insert_live_chunk)
             else:
                 _chunk_job_id["id"] = None
+                _apply_path_filter()
+                update_status_bar()
+
                 if selected_preview_group is not None:
-                    for gi, group in enumerate(saved_groups):
+                    for group_index, group in enumerate(saved_groups):
                         if group == selected_preview_group:
                             try:
-                                first_child = tree.get_children(all_group_tree_nodes[gi][0])[0]
+                                first_child = tree.get_children(all_group_tree_nodes[group_index][0])[0]
                                 tree.selection_set(first_child)
                                 tree.focus(first_child)
                             except Exception:
                                 pass
                             break
 
-        _insert_live_chunk(0)
+        _insert_live_chunk()
 
     def stop_live_refresh():
         """실시간 갱신 중지"""
@@ -1737,9 +1881,15 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     refresh_live_groups()
 
     def _on_destroy(event):
-        # 자식 위젯 파괴 이벤트로 인한 중복 호출 방지 (최상위 win 파괴 시에만 실행)
         if event.widget == win:
             stop_live_refresh()
+            _cancel_chunk_job()
+            if _path_filter_after_id["id"] is not None:
+                try:
+                    win.after_cancel(_path_filter_after_id["id"])
+                except Exception:
+                    pass
+                _path_filter_after_id["id"] = None
             apply_changes_on_close()
             _save_results_settings()
             preview_canvas.unbind_all("<MouseWheel>")
