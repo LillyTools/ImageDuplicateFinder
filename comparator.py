@@ -230,17 +230,16 @@ def load_duplicate_results_from_db(method, hash_size, populate_pairs=True):
             cur = conn.cursor()
             _ensure_tables_exist(cur, method, hash_size)
             cur.execute(f"SELECT group_id, path FROM {results_table} ORDER BY group_id, path")
-            rows = cur.fetchall()
+            # fetchall() 임시 목록을 만들지 않고 커서를 순회해 그룹으로 바로 적재한다.
+            groups = {}
+            for group_id, path in cur:
+                groups.setdefault(group_id, []).append(path)
         finally:
             conn.close()
 
-    if not rows:
+    if not groups:
         return None
 
-    # 그룹별로 묶기
-    groups = {}
-    for group_id, path in rows:
-        groups.setdefault(group_id, []).append(path)
 
     result = [paths for paths in groups.values() if len(paths) > 1]
 
