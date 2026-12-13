@@ -451,6 +451,11 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     _visible_group_ids = set()
     _visible_children_by_group = {}
     _visible_item_count = {"value": 0}
+    _attached_group_ids = set()
+    _attached_child_ids = set()
+    _deleted_group_ids = set()
+    _filter_job_id = {"id": None}
+    _filter_generation = {"value": 0}
 
     def update_status_bar():
         """마지막 필터 계산 결과와 체크 캐시로 상태표시줄을 갱신한다."""
@@ -834,9 +839,10 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             _chunk_job_id["id"] = None
 
     def _populate_tree(groups, live_label=False):
-        """파일 행 수 기준으로 분할 주입하고, 전체 필터는 주입 완료 후 한 번만 적용한다."""
+        """파일 행 수 기준으로 분할 주입하고, 필터는 별도의 청크 작업으로 실행한다."""
         nonlocal saved_groups, all_group_tree_nodes
         _cancel_chunk_job()
+        _cancel_filter_job()
         _refresh_checked_folders()
         saved_groups = [list(g) for g in groups] if groups else []
         tree.delete(*tree.get_children())
@@ -845,6 +851,9 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         _visible_group_ids.clear()
         _visible_children_by_group.clear()
         _visible_item_count["value"] = 0
+        _attached_group_ids.clear()
+        _attached_child_ids.clear()
+        _deleted_group_ids.clear()
 
         if not saved_groups:
             update_status_bar()
@@ -876,10 +885,10 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     )
                     child_ids = []
                     all_group_tree_nodes.append((parent_id, child_ids))
+                    _attached_group_ids.add(parent_id)
                     cursor["parent"] = parent_id
                     cursor["children"] = child_ids
 
-                # 빈 그룹도 안전하게 다음 그룹으로 넘긴다.
                 if not group:
                     cursor["group"] += 1
                     cursor["item"] = 0
@@ -897,6 +906,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                         open=False,
                     )
                     cursor["children"].append(child_id)
+                    _attached_child_ids.add(child_id)
                     if first_item[0] is None:
                         first_item[0] = child_id
                     cursor["item"] += 1
@@ -923,14 +933,15 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 _chunk_job_id["id"] = win.after(1, _insert_chunk)
             else:
                 _chunk_job_id["id"] = None
-                # 이전 청크까지 다시 훑는 작업은 마지막에 딱 한 번만 수행한다.
                 _apply_path_filter()
-                update_status_bar()
 
         _insert_chunk()
 
     def _apply_path_filter():
-        """캐시된 경로/체크 상태로 필터를 계산하고 실제 표시 상태가 바뀐 노드만 갱신한다."""
+        """파일 행 단위 청크 필터. 대형 결과에서도 Tk 이벤트 루프를 독점하지 않는다."""
+        _cancel_filter_job()
+        generation = _filter_generation["value"]
+
         keyword = path_filter_var.get().strip().lower()
         view_mode = group_view_var.get() if "group_view_var" in dir() else "all"
         folder_mode = folder_filter_var.get() if "folder_filter_var" in dir() else "전체 보기"
@@ -950,48 +961,25 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 in_checked = True
             return in_checked if folder_scope == "checked" else not in_checked
 
-        attached_groups = set(tree.get_children())
         visible_groups = set()
         visible_children_by_group = {}
-        visible_item_count = 0
+        visible_item_count = {"value": 0}
+        cursor = {
+            "group": 0,
+            "item": 0,
+            "group_dirs": None,
+            "matched_children": None,
+            "visible_count": 0,
+            "has_checked": False,
+        }
+        chunk_size = 1000
 
-        # all_group_tree_nodes와 saved_groups는 같은 인덱스를 유지한다.
-        # 파일 경로는 Python 데이터에서 직접 가져와 매 항목별 Tcl 조회를 제거한다.
-        for group_index, (group_id, child_ids) in enumerate(all_group_tree_nodes):
-            if group_index >= len(saved_groups) or not tree.exists(group_id):
-                continue
+        status_bar.config(text="필터 적용 중…")
 
-            group = saved_groups[group_index]
-            attached_children = set(tree.get_children(group_id))
-            group_dirs = set()
-            matched_children = []
-            visible_count = 0
-            has_checked = False
-
-            for child_index, (child_id, path) in enumerate(zip(child_ids, group)):
-                if not _matches_folder_scope(path):
-                    if child_id in attached_children:
-                        tree.detach(child_id)
-                        attached_children.discard(child_id)
-                    continue
-
-                if path:
-                    group_dirs.add(os.path.dirname(path))
-                if child_id in _checked_item_ids:
-                    has_checked = True
-
-                matches_keyword = not keyword or keyword in path.lower()
-                if matches_keyword:
-                    matched_children.append(child_id)
-                    visible_count += 1
-                    if child_id not in attached_children:
-                        # 원래 파일 순서를 유지하도록 원래 인덱스에 복원한다.
-                        tree.reattach(child_id, group_id, child_index)
-                        attached_children.add(child_id)
-                elif child_id in attached_children:
-                    tree.detach(child_id)
-                    attached_children.discard(child_id)
-
+        def _finish_group(group_index, group_id):
+            group_dirs = cursor["group_dirs"]
+            visible_count = cursor["visible_count"]
+            has_checked = cursor["has_checked"]
             match_view = (
                 view_mode == "all"
                 or (view_mode == "has_checked" and has_checked)
@@ -1011,26 +999,113 @@ def show_duplicate_results_window(root, lang, folder_list=None):
 
             if group_is_visible:
                 visible_groups.add(group_id)
-                visible_children_by_group[group_id] = matched_children
-                visible_item_count += visible_count
-                if group_id not in attached_groups:
+                visible_children_by_group[group_id] = cursor["matched_children"]
+                visible_item_count["value"] += visible_count
+                if group_id not in _attached_group_ids:
                     tree.reattach(group_id, "", group_index)
-                    attached_groups.add(group_id)
-            elif group_id in attached_groups:
+                    _attached_group_ids.add(group_id)
+            elif group_id in _attached_group_ids:
                 tree.detach(group_id)
-                attached_groups.discard(group_id)
+                _attached_group_ids.discard(group_id)
 
-        _visible_group_ids.clear()
-        _visible_group_ids.update(visible_groups)
-        _visible_children_by_group.clear()
-        _visible_children_by_group.update(visible_children_by_group)
-        _visible_item_count["value"] = visible_item_count
-        update_status_bar()
+        def _process_filter_chunk():
+            if generation != _filter_generation["value"]:
+                return
+
+            processed = 0
+            while cursor["group"] < len(all_group_tree_nodes) and processed < chunk_size:
+                group_index = cursor["group"]
+                group_id, child_ids = all_group_tree_nodes[group_index]
+
+                if group_id in _deleted_group_ids:
+                    cursor["group"] += 1
+                    cursor["item"] = 0
+                    cursor["group_dirs"] = None
+                    cursor["matched_children"] = None
+                    cursor["visible_count"] = 0
+                    cursor["has_checked"] = False
+                    continue
+
+                group = saved_groups[group_index] if group_index < len(saved_groups) else []
+                if cursor["group_dirs"] is None:
+                    cursor["group_dirs"] = set()
+                    cursor["matched_children"] = []
+                    cursor["visible_count"] = 0
+                    cursor["has_checked"] = False
+
+                while cursor["item"] < len(child_ids) and processed < chunk_size:
+                    item_index = cursor["item"]
+                    child_id = child_ids[item_index]
+                    path = group[item_index] if item_index < len(group) else ""
+                    cursor["item"] += 1
+                    processed += 1
+
+                    if not _matches_folder_scope(path):
+                        if child_id in _attached_child_ids:
+                            tree.detach(child_id)
+                            _attached_child_ids.discard(child_id)
+                        continue
+
+                    if path:
+                        cursor["group_dirs"].add(os.path.dirname(path))
+                    if child_id in _checked_item_ids:
+                        cursor["has_checked"] = True
+
+                    matches_keyword = not keyword or keyword in path.lower()
+                    if matches_keyword:
+                        cursor["matched_children"].append(child_id)
+                        cursor["visible_count"] += 1
+                        if child_id not in _attached_child_ids:
+                            tree.reattach(child_id, group_id, item_index)
+                            _attached_child_ids.add(child_id)
+                    elif child_id in _attached_child_ids:
+                        tree.detach(child_id)
+                        _attached_child_ids.discard(child_id)
+
+                if cursor["item"] >= len(child_ids):
+                    _finish_group(group_index, group_id)
+                    cursor["group"] += 1
+                    cursor["item"] = 0
+                    cursor["group_dirs"] = None
+                    cursor["matched_children"] = None
+                    cursor["visible_count"] = 0
+                    cursor["has_checked"] = False
+                else:
+                    break
+
+            if generation != _filter_generation["value"]:
+                return
+            if cursor["group"] < len(all_group_tree_nodes):
+                status_bar.config(
+                    text=f"필터 적용 중… 그룹 {cursor['group'] + 1:,} / {len(all_group_tree_nodes):,}"
+                )
+                _filter_job_id["id"] = win.after(1, _process_filter_chunk)
+            else:
+                _filter_job_id["id"] = None
+                _visible_group_ids.clear()
+                _visible_group_ids.update(visible_groups)
+                _visible_children_by_group.clear()
+                _visible_children_by_group.update(visible_children_by_group)
+                _visible_item_count["value"] = visible_item_count["value"]
+                update_status_bar()
+
+        _process_filter_chunk()
+
+    def _cancel_filter_job():
+        """진행 중인 비동기 필터 작업을 안전하게 무효화한다."""
+        _filter_generation["value"] += 1
+        job_id = _filter_job_id["id"]
+        if job_id is not None:
+            try:
+                win.after_cancel(job_id)
+            except Exception:
+                pass
+            _filter_job_id["id"] = None
 
     _path_filter_after_id = {"id": None}
 
     def _schedule_path_filter():
-        """빠른 연속 키 입력은 180ms 동안 모아 마지막 입력에 대해서만 필터링한다."""
+        """연속 키 입력은 180ms 동안 모아 마지막 입력만 필터링한다."""
         current_id = _path_filter_after_id["id"]
         if current_id is not None:
             try:
@@ -1408,8 +1483,11 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 parent_id, child_ids = all_group_tree_nodes[group_idx]
                 tree_nodes_to_delete.add(parent_id)
                 _checked_item_ids.discard(parent_id)
+                _attached_group_ids.discard(parent_id)
+                _deleted_group_ids.add(parent_id)
                 for child_id in child_ids:
                     _checked_item_ids.discard(child_id)
+                    _attached_child_ids.discard(child_id)
                 if group_idx < len(saved_groups):
                     for path in saved_groups[group_idx]:
                         deleted_paths.add(path)
@@ -1426,10 +1504,13 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     if tree.set(child_id, "path") == file_path:
                         tree_nodes_to_delete.add(child_id)
                         _checked_item_ids.discard(child_id)
+                        _attached_child_ids.discard(child_id)
 
                 if len(saved_groups[group_idx]) <= 1:
                     tree_nodes_to_delete.add(group_id)
                     _checked_item_ids.discard(group_id)
+                    _attached_group_ids.discard(group_id)
+                    _deleted_group_ids.add(group_id)
                     for remaining_path in saved_groups[group_idx]:
                         deleted_paths.add(remaining_path)
                     saved_groups[group_idx] = []
@@ -1680,6 +1761,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         """실시간 갱신도 파일 행 수 기준으로 분할하고 기존 체크/선택 상태를 복원한다."""
         nonlocal saved_groups, all_group_tree_nodes
         _cancel_chunk_job()
+        _cancel_filter_job()
         _refresh_checked_folders()
 
         checked_paths = set()
@@ -1710,6 +1792,12 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         _visible_group_ids.clear()
         _visible_children_by_group.clear()
         _visible_item_count["value"] = 0
+        _attached_group_ids.clear()
+        _attached_child_ids.clear()
+        _deleted_group_ids.clear()
+        _attached_group_ids.clear()
+        _attached_child_ids.clear()
+        _deleted_group_ids.clear()
 
         if not saved_groups:
             update_status_bar()
@@ -1738,6 +1826,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     )
                     child_ids = []
                     all_group_tree_nodes.append((parent_id, child_ids))
+                    _attached_group_ids.add(parent_id)
                     cursor["parent"] = parent_id
                     cursor["children"] = child_ids
 
@@ -1758,6 +1847,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                         open=False,
                     )
                     cursor["children"].append(child_id)
+                    _attached_child_ids.add(child_id)
                     if file_path in checked_paths:
                         set_checked(child_id, True)
                     cursor["item"] += 1
@@ -1781,7 +1871,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             else:
                 _chunk_job_id["id"] = None
                 _apply_path_filter()
-                update_status_bar()
 
                 if selected_preview_group is not None:
                     for group_index, group in enumerate(saved_groups):
