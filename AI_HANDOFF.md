@@ -74,19 +74,18 @@
 
 **후속 검증:** `python tests/test_pipeline_smoke.py` 실행. 이후 중단 직후 재실행하여 미완료 경로가 실제로 다시 해시되는 end-to-end 테스트를 추가한다.
 
-### P1 — `max_memory_mb`는 전역 메모리 상한이 아님
+### P1 — [일부 개선] `max_memory_mb`는 전역 메모리 상한이 아님
 
 파일: [comparator.py](https://github.com/LillyTools/ImageDuplicateFinder/blob/main/comparator.py#L498-L554)  
 공유 캐시: [state.py](https://github.com/LillyTools/ImageDuplicateFinder/blob/main/state.py#L11-L40)
 
-- `preload_compare_cache()`는 먼저 `SELECT ...` 후 `fetchall()`로 DB의 비교 캐시 전체 행을 Python 리스트로 읽는다.
-- 그 다음에야 `loaded * 100` 근사치로 `compare_memory_cache` 적재를 중단한다. 따라서 이 옵션은 DB 행 전체를 읽는 순간의 메모리를 제한하지 못한다.
-- 100바이트/행은 실제 Python tuple, 문자열, dict 엔트리 크기를 보장하는 측정값이 아니다.
+- 2026-12-13 수정으로 `preload_compare_cache()`의 `fetchall()`을 `fetchmany(1000)` 반복 조회로 교체했다. 비교 캐시 전체 행을 임시 리스트로 만드는 피크 메모리를 줄인다.
+- `max_memory_mb` 제한은 여전히 행당 100바이트 근사치다. 실제 Python 문자열, tuple, dict 오버헤드와 일치하는 엄밀한 메모리 상한은 아니다.
 - 이 제한은 preload 과정에만 적용된다. 이후 `add_compare_record()`가 새 항목을 계속 `compare_memory_cache`에 추가한다.
 - `hash_memory_cache`, `image_sizes`, `_hash_int_cache`, `duplicate_pairs`, `all_hashes` 등 다른 전역/파이프라인 메모리 구조에는 명시적인 크기 제한이나 eviction이 보이지 않는다.
 - `database.py`의 쓰기 대기열도 Python list 기반이며 최대 길이 제한이 보이지 않는다.
 
-**다음 작업:** `fetchmany()` 기반 DB streaming, 실제 메모리 측정, LRU/용량 제한 또는 세대별 해시 캐시 정리 정책을 설계한다. `max_memory_mb` 이름과 설명이 실제로 제한하는 범위를 일치시킨다. 단일 캐시에만 제한을 적용하고 전체 메모리 제한이라고 표현하지 않는다.
+**다음 작업:** 메모리 사용량을 실제 측정하고 비교 캐시 LRU/용량 제한, 해시 캐시 세대별 정리, DB 쓰기 대기열 상한을 설계한다. `max_memory_mb` 이름과 설명이 실제로 제한하는 범위를 일치시킨다. 단일 캐시에만 제한을 적용하고 전체 메모리 제한이라고 표현하지 않는다.
 
 ### P1 — [수정 반영, 부하 검증 미실시] 비교 Future 누적
 
@@ -164,6 +163,7 @@
 - [hasher.py 수정](https://github.com/LillyTools/ImageDuplicateFinder/commit/24822cba3e5845bbc69b0a5011cd8f3104484977): 기본 재해시 조건에서 mtime 또는 파일 크기가 바뀌면 캐시를 무효화하도록 수정했다. 중단으로 Future 결과가 없는 경로는 실패 캐시에 기록하지 않도록 수정했다.
 - [collector.py 수정](https://github.com/LillyTools/ImageDuplicateFinder/commit/8ac35a5e1faa62eeccb41c967b486e578569dd2a): 실제 결과가 `None`인 파일만 해시 실패 처리하고, 비교 워커의 미완료 Future 수를 최대 워커 수의 4배로 제한했다.
 - [회귀 테스트 추가](https://github.com/LillyTools/ImageDuplicateFinder/commit/8ec68812d1222b04b40f835c38a82463c0a91d7c): 부분 해시 배치에서 취소된 경로가 실패 캐시에 기록되지 않는지 검사하는 테스트를 추가했다.
+- [비교 캐시 preload 개선](https://github.com/LillyTools/ImageDuplicateFinder/commit/50345846b179d3faf60739b2a67706528026d1e4): SQLite `fetchall()`을 `fetchmany(1000)` 스트리밍 조회로 바꿔 전체 행 목록이 한꺼번에 메모리에 적재되는 것을 방지했다. 단, 비교 캐시 자체의 상한은 아직 별도 문제다.
 - 테스트 실행: **실행하지 못함**. 작업 실행 환경에서 GitHub 저장소를 로컬 clone할 수 없었고, 원격 GitHub 파일 편집 기능만 사용 가능했다. 따라서 코드 반영은 확인했지만 테스트 통과를 주장하지 않는다.
 - 아직 남은 큰 작업: 전체 메모리 상한, DB write queue 제한, BK-Tree 성능 계측, 실대형 벤치마크.
 
