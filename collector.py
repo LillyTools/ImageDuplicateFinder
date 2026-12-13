@@ -544,7 +544,12 @@ def _run_hash_compare_pipeline(search_mode, folders, include_sub, options, metho
                 
                 # 해시 계산 실패(None) 파일은 재시도 대상에서 제외하기 위해 진행 상태에 기록.
                 # 이 파일들은 compare_progress에 기록되어 다음 재시도 시 신규 파일에서 제외됨.
-                failed_paths = [p for p in budget_paths if batch_hashes.get(p) is None]
+                # 실제 실패 결과(None)가 반환된 파일만 실패 처리한다.
+                # 중단으로 결과가 없는 경로는 캐시/진행 완료 상태에 넣지 않는다.
+                failed_paths = [
+                    p for p in budget_paths
+                    if p in batch_hashes and batch_hashes[p] is None
+                ]
                 if failed_paths:
                     update_processed_compare_files(method, hash_size, failed_paths)
                     logger.warning(
@@ -683,7 +688,12 @@ def _run_hash_compare_pipeline(search_mode, folders, include_sub, options, metho
         """해시 배치를 가져와 워커 풀에 분배하여 실시간 비교"""
         import queue as queue_mod
         import time as time_mod
-        from concurrent.futures import ThreadPoolExecutor as TPE, wait as wait_futures, FIRST_COMPLETED
+        from concurrent.futures import (
+            ThreadPoolExecutor as TPE,
+            wait as wait_futures,
+            FIRST_COMPLETED,
+            ALL_COMPLETED,
+        )
 
         max_workers = _resolve_compare_workers()
         last_log_time = time_mod.perf_counter()
@@ -707,9 +717,28 @@ def _run_hash_compare_pipeline(search_mode, folders, include_sub, options, metho
             )
             last_log_time = now
 
+        pending_futures = set()
+        # ThreadPoolExecutor 내부 작업 큐는 무제한이므로 제출한 Future 수도 직접 제한한다.
+        # 현재 실행 워커 수의 4배까지만 미완료 Future를 유지해 대형 배치의 누적을 방지한다.
+        max_pending_futures = max(1, max_workers * 4)
+
+        def _reap_pending(timeout=1, wait_all=False):
+            if not pending_futures:
+                return
+            done, _ = wait_futures(
+                pending_futures,
+                timeout=timeout,
+                return_when=ALL_COMPLETED if wait_all else FIRST_COMPLETED,
+            )
+            for fut in done:
+                pending_futures.discard(fut)
+                try:
+                    fut.result()
+                except Exception:
+                    pass
+
         try:
             with TPE(max_workers=max_workers, thread_name_prefix="cmp") as executor:
-                pending_futures = set()
                 empty_count = 0
                 while True:
                     if is_stop_requested():
@@ -733,33 +762,30 @@ def _run_hash_compare_pipeline(search_mode, folders, include_sub, options, metho
                     batch_paths = batch_data["paths"]
                     batch_hashes = batch_data["hashes"]
 
-                    # 워커에 파일 단위 분배
+                    # 워커에 파일 단위 분배. 상한에 도달하면 완료 작업을 수거해 backpressure 적용.
                     for path in batch_paths:
                         if is_stop_requested():
                             break
                         h = batch_hashes.get(path)
                         if h is None:
                             continue
+
+                        while len(pending_futures) >= max_pending_futures and not is_stop_requested():
+                            _reap_pending(timeout=1)
+                            _log_progress()
+
+                        if is_stop_requested():
+                            break
+
                         pending_futures.add(
                             executor.submit(_process_file_against_tree, path, h)
                         )
 
-                    # 완료된 워커 수거 (1초 단위)
-                    done, _ = wait_futures(pending_futures, timeout=1, return_when=FIRST_COMPLETED)
-                    for fut in done:
-                        pending_futures.discard(fut)
-                        try:
-                            fut.result()
-                        except Exception:
-                            pass
-
+                    # 배치마다 완료 작업을 일부 수거해 대기 집합을 줄인다.
+                    _reap_pending(timeout=1)
                     _log_progress()
-            # 남은 워커 완료 대기
-            for fut in pending_futures:
-                try:
-                    fut.result(timeout=5)
-                except Exception:
-                    pass
+            # executor 종료 후 남아 있는 작업 결과를 모두 수거
+            _reap_pending(timeout=None, wait_all=True)
             _log_progress(force=True)
         except Exception as e:
             logger.error(f"[비교 컨슈머 오류] {e}")
