@@ -1145,7 +1145,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                         win.focus_force()
                     return
 
-                _populate_tree(groups, live_label=(source_type == "live"))
+                # 미리보기 백그라운드 작업이 시작되기 전에 해시 옵션부터 갱신한다.
                 if source_type == "live":
                     is_live_mode["value"] = True
                     current_hash_opts.update({
@@ -1170,6 +1170,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                         "aspect_ratio_tol": hash_options[2],
                         "tolerance": hash_options[3],
                     })
+                _populate_tree(groups, live_label=(source_type == "live"))
 
             try:
                 win.after(0, apply_result)
