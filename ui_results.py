@@ -414,7 +414,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         if source_type == "json":
             from results import _load_groups_from_json, duplicate_results_json_path
             json_path = duplicate_results_json_path(method, hash_size, aspect_ratio_tol, tolerance)
-            groups = _load_groups_from_json(json_path, method, hash_size, aspect_ratio_tol, tolerance)
+            groups = _load_groups_from_json(json_path, method, hash_size, aspect_ratio_tol, tolerance, populate_pairs=False)
             if groups:
                 _populate_tree(groups, live_label=False)
                 is_live_mode["value"] = False
@@ -427,7 +427,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         # DB 테이블 선택 - 해당 결과의 method/hash_size 기준
         if source_type == "db":
             from comparator import load_duplicate_results_from_db
-            groups = load_duplicate_results_from_db(method, hash_size)
+            groups = load_duplicate_results_from_db(method, hash_size, populate_pairs=False)
             if groups:
                 _populate_tree(groups, live_label=False)
                 is_live_mode["value"] = False
@@ -1122,7 +1122,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     def load_results():
         """저장된 결과를 로드하여 복사본으로 작업"""
         method, hash_size, aspect_ratio_tol, tolerance = resolve_search_options()
-        groups = load_duplicate_results_json(method, hash_size, aspect_ratio_tol, tolerance)
+        groups = load_duplicate_results_json(method, hash_size, aspect_ratio_tol, tolerance, populate_pairs=False)
         if groups is None:
             messagebox.showinfo(lang["ui"].get("info", "정보"), lang["ui"].get("no_saved_results", "저장된 중복 검색 결과가 없습니다."), parent=win)
             win.lift()
@@ -1672,7 +1672,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 # JSON 결과 다시 로드
                 from results import _load_groups_from_json
                 json_path = duplicate_results_json_path(method, hash_size, aspect_ratio_tol, tolerance)
-                groups = _load_groups_from_json(json_path, method, hash_size, aspect_ratio_tol, tolerance)
+                groups = _load_groups_from_json(json_path, method, hash_size, aspect_ratio_tol, tolerance, populate_pairs=False)
             else:
                 # DB 결과 다시 로드
                 from comparator import load_duplicate_results_from_db
