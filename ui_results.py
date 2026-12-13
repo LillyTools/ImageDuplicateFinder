@@ -1524,6 +1524,9 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         # 증분 삭제로 제거된 Treeview ID가 다음 필터 작업에 남지 않도록 동기화한다.
         for group_idx, (parent_id, child_ids) in enumerate(all_group_tree_nodes):
             if parent_id in tree_nodes_to_delete:
+                for child_id in child_ids:
+                    _checked_item_ids.discard(child_id)
+                    _attached_child_ids.discard(child_id)
                 all_group_tree_nodes[group_idx] = (parent_id, [])
             else:
                 all_group_tree_nodes[group_idx] = (
@@ -1795,9 +1798,6 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         _attached_group_ids.clear()
         _attached_child_ids.clear()
         _deleted_group_ids.clear()
-        _attached_group_ids.clear()
-        _attached_child_ids.clear()
-        _deleted_group_ids.clear()
 
         if not saved_groups:
             update_status_bar()
@@ -1973,6 +1973,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         if event.widget == win:
             stop_live_refresh()
             _cancel_chunk_job()
+            _cancel_filter_job()
             if _path_filter_after_id["id"] is not None:
                 try:
                     win.after_cancel(_path_filter_after_id["id"])
