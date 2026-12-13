@@ -463,7 +463,8 @@ def _run_hash_compare_pipeline(search_mode, folders, include_sub, options, metho
     
     # max_compare_files 적용
     folder_files, all_target_files = _apply_max_compare_files(search_mode, folder_files, all_target_files, max_compare_files, method, hash_size)
-    compare_file_paths = list(all_target_files)
+    # 대상 경로 목록은 이후 변경하지 않으므로 전체 리스트 복사를 피한다.
+    compare_file_paths = all_target_files
     
     # 증분 대상 준비 (옵션 변경 시 전체 재비교 유도 - 리셋은 위에서 선행 처리됨)
     new_compare_files_set, baseline_compare_files, new_compare_files = _prepare_incremental_targets(
@@ -500,7 +501,8 @@ def _run_hash_compare_pipeline(search_mode, folders, include_sub, options, metho
         """파일을 배치 단위로 해시 계산하여 큐에 전달 (max_hash_compute_files 전역 예산 적용)"""
         try:
             # 전체 파일을 배치로 나누어 해시 계산
-            full_file_paths = list(all_target_files)
+            # compare_file_paths와 같은 불변 대상 목록을 재사용해 중복 포인터 배열 할당을 피한다.
+            full_file_paths = all_target_files
             chunk_size = max(1, int(scan_batch))
 
             for start in range(0, len(full_file_paths), chunk_size):
