@@ -9,11 +9,11 @@
 - 저장소: https://github.com/LillyTools/ImageDuplicateFinder
 - 기본 브랜치: `main`
 - 최초 최적화 조사 기준 HEAD: `e4199e752b78d5d50d590a592079c79097912d49`
-- 현재 main 코드 HEAD: `3f99107b86647629365f75b42545c9e2707a245f`
+- 현재 main 코드 HEAD: `6c3826ca8e4ada9d76b87b63f9f545823d2c1e29`
 - 최신 인수인계 갱신: 2026-12-13
 - 조사 일자: 2026-12-13
 - 조사 범위: 현재 기본 브랜치의 코드 정적 검토
-- 이번 작업에서 실행한 테스트: **없음**. GitHub 원격 파일과 코드 흐름만 확인했다.
+- 이번 최적화 작업에서 실행한 테스트: **미실행**. 현재 런타임에서 GitHub clone이 실패해 원격 파일 편집/정적 확인만 수행했다.
 - HEAD의 GitHub commit status 조회 결과: 상태 항목 없음. 저장소 트리에서도 `.github/workflows`가 확인되지 않았다. CI가 설정되어 있다고 가정하지 말 것.
 
 ## 2. 프로그램 구조와 현재 최적화
@@ -167,6 +167,7 @@
 - [회귀 테스트 추가](https://github.com/LillyTools/ImageDuplicateFinder/commit/8ec68812d1222b04b40f835c38a82463c0a91d7c): 부분 해시 배치에서 취소된 경로가 실패 캐시에 기록되지 않는지 검사하는 테스트를 추가했다.
 - [비교 캐시 preload 개선](https://github.com/LillyTools/ImageDuplicateFinder/commit/50345846b179d3faf60739b2a67706528026d1e4): SQLite `fetchall()`을 `fetchmany(1000)` 스트리밍 조회로 바꿔 전체 행 목록이 한꺼번에 메모리에 적재되는 것을 방지했다. 단, 비교 캐시 자체의 상한은 아직 별도 문제다.
 - [테스트 실행부 문법 수정](https://github.com/LillyTools/ImageDuplicateFinder/commit/3f99107b86647629365f75b42545c9e2707a245f): 새 회귀 테스트를 직접 실행하는 `__main__` 구간의 줄바꿈 오류를 수정했다.
+- [전체 파일 경로 목록 복사 제거](https://github.com/LillyTools/ImageDuplicateFinder/commit/6c3826ca8e4ada9d76b87b63f9f545823d2c1e29): 대상 경로 리스트가 이후 변경되지 않는 점을 활용해 `compare_file_paths`와 해시 프로듀서가 동일한 리스트를 재사용하도록 했다. 대형 폴더에서 전체 경로 포인터 배열의 중복 할당을 줄인다.
 - 테스트 실행: **실행하지 못함**. 작업 실행 환경에서 GitHub 저장소를 로컬 clone할 수 없었고, 원격 GitHub 파일 편집 기능만 사용 가능했다. 따라서 코드 반영은 확인했지만 테스트 통과를 주장하지 않는다.
 - 아직 남은 큰 작업: 전체 메모리 상한, DB write queue 제한, BK-Tree 성능 계측, 실대형 벤치마크.
 
