@@ -508,25 +508,38 @@ def preload_compare_cache(method, hash_size, max_memory_mb=0):
 
     logger.info(f"[bold cyan][알림] 비교 캐시를 메모리에 선로드합니다. (max_memory_mb={max_memory_mb})[/bold cyan]")
     compare_table = _table_name("compare_cache", method, hash_size)
+
+    loaded = 0
+    memory_limit_reached = False
     with db_lock:
         conn = sqlite3.connect(DB_FILE, timeout=DB_TIMEOUT)
         try:
             cur = conn.cursor()
             _ensure_tables_exist(cur, method, hash_size)
             cur.execute(f"SELECT file1, file2, hamming_distance FROM {compare_table}")
-            rows = cur.fetchall()
+
+            # fetchall()은 메모리 제한을 적용하기 전에 전체 행을 리스트로 만든다.
+            # 작은 배치로 읽어 Python 임시 행 목록이 커지는 것을 방지한다.
+            with compare_memory_lock:
+                while True:
+                    rows = cur.fetchmany(1000)
+                    if not rows:
+                        break
+
+                    for file1, file2, hamming_dist in rows:
+                        cache_key = (file1, file2, method, hash_size)
+                        compare_memory_cache[cache_key] = int(hamming_dist)
+                        loaded += 1
+
+                        # 기존 설정과 호환되는 근사 제한(행당 100바이트)을 유지한다.
+                        if max_memory_mb > 0 and loaded * 100 >= max_memory_mb * 1024 * 1024:
+                            memory_limit_reached = True
+                            break
+
+                    if memory_limit_reached:
+                        break
         finally:
             conn.close()
-
-    loaded = 0
-    with compare_memory_lock:
-        for file1, file2, hamming_dist in rows:
-            cache_key = (file1, file2, method, hash_size)
-            compare_memory_cache[cache_key] = int(hamming_dist)
-            loaded += 1
-            # max_memory_mb 제한: 대략 1건당 100바이트로 추정
-            if max_memory_mb > 0 and loaded * 100 >= max_memory_mb * 1024 * 1024:
-                break
 
     logger.info(f"[bold cyan][알림] 비교 캐시 {loaded:,}건을 메모리에 로드했습니다.[/bold cyan]")
 
