@@ -1,7 +1,7 @@
 # 이미지 중복 탐색기 (Image Duplicate Finder)
 
 대용량 이미지 수집 및 고속 perceptual hash 비교를 지원하는 다국어 GUI 이미지 중복 탐색 프로그램입니다.  
-수십만 건의 대규모 이미지 라이브러리에서도 비동기 멀티스레드 파이프라인과 FAISS/BK-Tree 인덱싱을 통해 효율적으로 중복 및 유사 이미지를 탐지합니다.
+수십만 건의 대규모 이미지 라이브러리에서도 비동기 멀티스레드 파이프라인과 해시 버킷 및 BK-Tree 기반 후보 선별을 통해 효율적으로 중복 및 유사 이미지를 탐지합니다.
 
 ---
 
@@ -13,10 +13,10 @@
 이미지 해시 계산(Hasher)과 해시 간 비교(Comparator)가 별도 스레드에서 동시 실행되어 처리 속도를 극대화합니다.  
 파이프라인은 `collector.py`(파일 수집) → `hasher.py`(해시 계산) → `comparator.py`(비교) 순서로 비동기 이벤트 기반으로 동작합니다.
 
-#### FAISS & BK-Tree 고속 검색
-- **FAISS Vector Index** (`Flat` / `IVF`): 대용량 비트 햄밍 거리를 벡터 인덱싱하여 근사 최근 이웃 탐색합니다. NumPy 배열 기반으로 64비트~256비트 해시를 모두 처리합니다.
+#### 해시 버킷 및 BK-Tree 고속 후보 선별
+- **해시 버킷**: 해시 접두사를 기준으로 파일 후보군을 묶어 전체 파일 쌍을 무작정 비교하지 않도록 합니다.
 - **BK-Tree**: 이진 트리 기반 해밍 거리 범위 검색을 통해 특정 임계값 이내의 유사 해시만 효율적으로 필터링합니다. (`use_bktree` 옵션으로 활성화/비활성화 가능)
-- 두 알고리즘을 조합하여 사용할 수 있으며, 설정 창에서 선택할 수 있습니다.
+- 후보군을 줄인 뒤 실제 해밍 거리를 계산해 중복 여부를 판정합니다.
 
 #### SQLite3 해시 DB 캐싱
 계산된 이미지 해시 결과를 `cache.db`(SQLite3)에 저장합니다. 다음 실행 시 동일 파일의 해시를 재계산하지 않고 DB에서 바로 읽어 비교 시간을 대폭 단축합니다.
@@ -167,7 +167,7 @@
 | **GUI** | Python `tkinter`, `ttk`, `tkinterdnd2` (드래그 앤 드롭) |
 | **이미지 처리** | `Pillow (PIL)` |
 | **이미지 해싱** | `imagehash`, `PyWavelets` |
-| **벡터 검색 / 수치 연산** | `FAISS`, `NumPy` |
+| **수치 연산** | `NumPy` |
 | **비동기 처리** | `concurrent.futures`, `threading`, `queue` |
 | **데이터베이스** | SQLite3 (`database.py`) |
 | **설정 관리** | `PyYAML` (`config.yml`, `lang.*.yml`) |
@@ -196,7 +196,7 @@ python -m pip install -r requirements.txt
 > ```bash
 > pip install -r requirements.txt
 > ```
-> *(Pillow, numpy, faiss-cpu, PyWavelets, pyyaml, rich, imagehash, tkinterdnd2 포함)*
+> *(Pillow, numpy, PyWavelets, pyyaml, rich, imagehash, tkinterdnd2 포함)*
 
 ### 프로그램 실행
 ```bash
@@ -218,7 +218,7 @@ ImageDuplicateFinder/
 ├── # ── 파이프라인 핵심 모듈 ──
 ├── collector.py            # 파일 수집기 (폴더 스캔, 필터링, 배치 전달)
 ├── hasher.py               # 멀티스레드 이미지 해시 계산기 (ahash/phash/dhash/whash)
-├── comparator.py           # FAISS / BK-Tree 기반 해시 비교 엔진
+├── comparator.py           # 해시 버킷 / BK-Tree 기반 후보 비교 엔진
 ├── compare.py              # 파이프라인 오케스트레이터 (해시→비교 흐름 제어, JSON/DB 인터페이스)
 ├── database.py             # SQLite3 DB 캐시 읽기/쓰기 및 세션 관리
 ├── state.py                # 공유 전역 상태 (세마포어, 메모리 캐시, 락)
@@ -284,7 +284,7 @@ ImageDuplicateFinder/
 | `aspect_ratio_tolerance` | `0.001` | 종횡비 허용 오차 |
 | `search_mode` | `cross_folder` | 검색 모드 (`all_folders`/`per_folder`/`cross_folder`) |
 | `include_subfolders` | `include` | 하위 폴더 포함 여부 |
-| `use_bktree` | `true` | BK-Tree 사용 여부 (비활성화 시 FAISS만 사용) |
+| `use_bktree` | `true` | BK-Tree 후보 선별 사용 여부 |
 | `use_compare_cache` | `true` | 비교 결과 캐시 사용 (이미 비교한 쌍 건너뛰기) |
 
 ### 리소스 제한 설정
