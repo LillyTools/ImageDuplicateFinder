@@ -122,7 +122,7 @@ def _parse_duplicate_text_file(path):
         return []
 
 
-def _load_groups_from_json(path, method, hash_size, aspect_ratio_tol, tolerance):
+def _load_groups_from_json(path, method, hash_size, aspect_ratio_tol, tolerance, populate_pairs=True):
     """JSON 결과 파일에서 그룹 로드"""
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
@@ -141,18 +141,19 @@ def _load_groups_from_json(path, method, hash_size, aspect_ratio_tol, tolerance)
         ):
             return None
     groups = data.get("groups", [])
-    pairs = set()
-    for group in groups:
-        for i in range(len(group)):
-            for j in range(i + 1, len(group)):
-                pairs.add(tuple(sorted((group[i], group[j]))))
-    with duplicates_lock:
-        duplicate_pairs.clear()
-        duplicate_pairs.update(pairs)
+    if populate_pairs:
+        pairs = set()
+        for group in groups:
+            for i in range(len(group)):
+                for j in range(i + 1, len(group)):
+                    pairs.add(tuple(sorted((group[i], group[j]))))
+        with duplicates_lock:
+            duplicate_pairs.clear()
+            duplicate_pairs.update(pairs)
     return groups
 
 
-def load_duplicate_results_json(method=None, hash_size=None, aspect_ratio_tol=None, tolerance=None):
+def load_duplicate_results_json(method=None, hash_size=None, aspect_ratio_tol=None, tolerance=None, populate_pairs=True):
     """
     중복 결과 로드.
     우선순위: DB → JSON 파일 → 텍스트 파일
@@ -163,7 +164,7 @@ def load_duplicate_results_json(method=None, hash_size=None, aspect_ratio_tol=No
 
     # 1. DB에서 로드 (실패 시 JSON 파일로 폴백)
     try:
-        db_groups = load_duplicate_results_from_db(method, hash_size)
+        db_groups = load_duplicate_results_from_db(method, hash_size, populate_pairs=populate_pairs)
         if db_groups:
             return db_groups
     except Exception:
@@ -173,7 +174,7 @@ def load_duplicate_results_json(method=None, hash_size=None, aspect_ratio_tol=No
     json_path = duplicate_results_json_path(method, hash_size, aspect_ratio_tol, tolerance)
     if os.path.exists(json_path):
         try:
-            groups = _load_groups_from_json(json_path, method, hash_size, aspect_ratio_tol, tolerance)
+            groups = _load_groups_from_json(json_path, method, hash_size, aspect_ratio_tol, tolerance, populate_pairs=populate_pairs)
             if groups is not None:
                 return groups
         except Exception:
@@ -186,13 +187,14 @@ def load_duplicate_results_json(method=None, hash_size=None, aspect_ratio_tol=No
     for txt_path in txt_files:
         groups = _parse_duplicate_text_file(txt_path)
         if groups:
-            pairs = set()
-            for group in groups:
-                for i in range(len(group)):
-                    for j in range(i + 1, len(group)):
-                        pairs.add(tuple(sorted((group[i], group[j]))))
-            with duplicates_lock:
-                duplicate_pairs.clear()
-                duplicate_pairs.update(pairs)
+            if populate_pairs:
+                pairs = set()
+                for group in groups:
+                    for i in range(len(group)):
+                        for j in range(i + 1, len(group)):
+                            pairs.add(tuple(sorted((group[i], group[j]))))
+                with duplicates_lock:
+                    duplicate_pairs.clear()
+                    duplicate_pairs.update(pairs)
             return groups
     return None
