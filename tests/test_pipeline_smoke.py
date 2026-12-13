@@ -235,6 +235,54 @@ def test_has_remaining_after_failed_hash():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_cancelled_hash_batch_does_not_cache_missing_paths():
+    """중단 배치에서 결과가 없는 경로는 해시 실패로 캐시하지 않아야 함."""
+    import hasher as hasher_module
+    from hasher import precompute_hashes, reset_hash_compute_count
+    from state import hash_memory_cache, hash_memory_lock, reset_stop, request_stop
+
+    reset_stop()
+    reset_hash_compute_count()
+    paths = ["completed_but_invalid.png", "cancelled_before_result.png"]
+    keys = [(path, "dhash", 8) for path in paths]
+
+    original_pool = hasher_module.get_hash_process_pool
+    original_compute = hasher_module._compute_hash_batch
+    original_query = hasher_module._query_cached_hashes
+
+    try:
+        with hash_memory_lock:
+            for key in keys:
+                hash_memory_cache.pop(key, None)
+
+        hasher_module.get_hash_process_pool = lambda: object()
+        hasher_module._query_cached_hashes = lambda *_args, **_kwargs: {}
+
+        def _partial_batch(_paths, _method, _size, _pool):
+            # 첫 파일은 실제 계산 실패(None), 두 번째 파일은 취소되어 결과 자체가 없음.
+            request_stop()
+            return {paths[0]: None}
+
+        hasher_module._compute_hash_batch = _partial_batch
+        results = precompute_hashes(paths, "dhash", 8, batch_size=2)
+
+        assert paths[0] in results and results[paths[0]] is None
+        assert paths[1] not in results, "취소된 경로는 실패 결과로 반환되면 안 됨"
+
+        with hash_memory_lock:
+            assert keys[0] in hash_memory_cache and hash_memory_cache[keys[0]] is None
+            assert keys[1] not in hash_memory_cache, "취소된 경로는 None 캐시에 넣으면 안 됨"
+    finally:
+        hasher_module.get_hash_process_pool = original_pool
+        hasher_module._compute_hash_batch = original_compute
+        hasher_module._query_cached_hashes = original_query
+        with hash_memory_lock:
+            for key in keys:
+                hash_memory_cache.pop(key, None)
+        reset_stop()
+        reset_hash_compute_count()
+
+
 if __name__ == "__main__":
     test_pipeline_completes()
     print("OK: test_pipeline_completes")
@@ -244,4 +292,4 @@ if __name__ == "__main__":
     print("OK: test_pipeline_no_bktree")
     test_has_remaining_after_failed_hash()
     print("OK: test_has_remaining_after_failed_hash")
-    print("RESULT: ALL OK (4 passed)")
+    test_cancelled_hash_batch_does_not_cache_missing_paths()\n    print("OK: test_cancelled_hash_batch_does_not_cache_missing_paths")\n    print("RESULT: ALL OK (5 passed)")
