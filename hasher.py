@@ -58,8 +58,8 @@ def _should_rehash(row_mtime, row_size, stat):
     if rehash_size:
         return size_changed
 
-    # 기본 (둘 다 해제): mtime OR size 변경 시 재계산
-    return False
+    # 기본 (둘 다 해제): 기존 동작 유지 — mtime OR size 변경 시 재계산
+    return mtime_changed or size_changed
 
 # imagehash 라이브러리는 hash_size^2 비트 해시를 생성함.
 # 예: hash_size=64 → 4096비트(hex 1024자), 128 → 16384비트(hex 4096자), 256 → 65536비트(hex 16384자)
@@ -481,9 +481,14 @@ def precompute_hashes(paths, method, hash_size, batch_size=1000, max_new_hashes=
                         continue
 
                 for path in batch_paths:
+                    # 중단으로 Future 결과가 없는 경로는 실패가 아니다.
+                    # 실제 결과가 반환된 경로만 처리하고, 미완료 경로는 다음 실행에서 재시도한다.
+                    if path not in batch_results:
+                        continue
+
                     # 실제 해시 계산 시도 시 전역 카운트 증가 (성공+실패 모두)
                     _increment_hash_compute_count(1)
-                    hash_text = batch_results.get(path)
+                    hash_text = batch_results[path]
                     if hash_text is None:
                         with hash_memory_lock:
                             hash_memory_cache[(path, method, hash_size)] = None
