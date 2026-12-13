@@ -46,36 +46,33 @@
 
 ## 3. 우선순위가 높은 문제 및 위험
 
-### P0 — 재해시 캐시 무효화 로직과 테스트 불일치
+### P0 — [수정 반영, 테스트 미실행] 재해시 캐시 무효화 로직
 
 파일: [hasher.py](https://github.com/LillyTools/ImageDuplicateFinder/blob/main/hasher.py#L26-L61)  
-테스트: [tests/test_rehash_logic.py](https://github.com/LillyTools/ImageDuplicateFinder/blob/main/tests/test_rehash_logic.py#L1-L100)
+기존 기대 동작 테스트: [tests/test_rehash_logic.py](https://github.com/LillyTools/ImageDuplicateFinder/blob/main/tests/test_rehash_logic.py#L1-L100)
 
-- `_should_rehash()`는 mtime/size가 모두 동일하면 `False`를 반환한다.
-- 둘 다 변경된 경우 옵션 분기 이후 기본 경로가 `return False`다.
-- 반면 `test_default_both_unchecked()`와 `test_config_error_uses_default()`는 기본값(두 체크박스 모두 꺼짐)에서 mtime 또는 size가 변경되면 `True`를 기대한다.
-- 현재 코드와 테스트의 기대가 정면으로 다르다. 테스트를 실행하면 이 케이스는 실패할 것으로 코드상 예상된다. 실제 테스트 실행 결과는 아직 없다.
-- 이 로직이 기본 설정에서 변경된 이미지의 기존 해시를 계속 재사용하게 만들 수 있으므로 중복 판정의 정확성에 영향을 줄 수 있다.
+- 기존 구현은 두 재해시 옵션이 모두 꺼져 있으면 mtime/size가 바뀌어도 캐시를 유효한 것으로 처리하는 오류가 있었다.
+- 2026-12-13 수정에서 기본 경로를 `mtime_changed or size_changed`로 변경했다.
+- 옵션 중 하나만 켜져 있으면 체크된 속성만 무효화 조건으로 쓰고, 둘 다 켜져 있으면 둘 중 하나가 변할 때 재계산하는 기존 의도는 유지했다.
+- 기존 `test_default_both_unchecked()` 및 `test_config_error_uses_default()`의 기대 동작과 구현을 일치시켰다.
+- 테스트 코드는 실행하지 못했으므로 통과 여부는 미확인이다.
 
-**다음 작업:** 먼저 옵션의 의도와 테스트 주석을 기준으로 계약을 확정한 뒤 구현과 테스트를 같은 의미로 맞춘다. 수정 후 `tests/test_rehash_logic.py`를 실제 실행하고, DB 캐시에서 mtime/size가 바뀐 이미지가 다시 해시되는 통합 테스트도 추가한다.
+**후속 검증:** `python tests/test_rehash_logic.py` 실행 후 실제 SQLite 해시 캐시에서 mtime/size가 바뀐 이미지가 재해시되는 통합 테스트를 추가한다.
 
-### P1 — 중단된 해시 배치가 실패 파일로 오인될 수 있음
+### P1 — [수정 반영, 테스트 미실행] 중단된 해시 배치의 실패 오판정
 
 파일:
-- [hasher.py](https://github.com/LillyTools/ImageDuplicateFinder/blob/main/hasher.py#L161-L209)
 - [hasher.py](https://github.com/LillyTools/ImageDuplicateFinder/blob/main/hasher.py#L411-L520)
 - [collector.py](https://github.com/LillyTools/ImageDuplicateFinder/blob/main/collector.py#L530-L555)
+- 회귀 테스트: [tests/test_pipeline_smoke.py](https://github.com/LillyTools/ImageDuplicateFinder/blob/main/tests/test_pipeline_smoke.py)
 
-관찰한 흐름:
+- `precompute_hashes()`는 이제 `_compute_hash_batch()`가 결과를 반환하지 않은 경로를 `None` 실패 캐시에 넣지 않고 건너뛴다.
+- `collector.py`도 배치 결과에 명시적으로 존재하면서 값이 `None`인 경로만 실패 파일로 표시한다.
+- 실제 이미지 디코딩 실패(`path: None`)는 기존처럼 실패로 기록하고, 중단으로 Future 결과가 오지 않은 경로는 다음 실행에서 다시 처리할 수 있게 구분했다.
+- `test_cancelled_hash_batch_does_not_cache_missing_paths()`를 추가해 실제 실패와 취소된 경로를 구분하는 회귀 테스트를 등록했다.
+- 테스트 코드는 실행하지 못했으므로 통과 여부는 미확인이다.
 
-1. `_compute_hash_batch()`는 중단 신호를 받으면 아직 끝나지 않은 Future를 취소하고 부분 결과만 반환할 수 있다.
-2. 호출 측 `precompute_hashes()`는 반환된 결과에 없는 경로를 `batch_results.get(path)`로 조회한다.
-3. 결과가 없으면 해시 실패 `None`으로 메모리 캐시에 기록한다.
-4. `collector.py`는 `None`인 경로를 실패 파일로 간주해 `compare_progress`에도 기록한다.
-
-따라서 사용자가 중단한 미완료 파일이 실제 이미지 손상 파일처럼 취급되어 다음 실행에서 재시도 대상에서 빠질 위험이 있다.
-
-**다음 작업:** 취소/중단 상태와 실제 이미지 디코딩 실패를 구분한다. 미완료 경로는 `None` 실패 캐시나 완료 진행 상태에 넣지 않는다. 중단 도중 배치 일부만 완료된 테스트와 재실행 시 잔여 경로가 다시 처리되는 회귀 테스트를 추가한다.
+**후속 검증:** `python tests/test_pipeline_smoke.py` 실행. 이후 중단 직후 재실행하여 미완료 경로가 실제로 다시 해시되는 end-to-end 테스트를 추가한다.
 
 ### P1 — `max_memory_mb`는 전역 메모리 상한이 아님
 
@@ -91,16 +88,17 @@
 
 **다음 작업:** `fetchmany()` 기반 DB streaming, 실제 메모리 측정, LRU/용량 제한 또는 세대별 해시 캐시 정리 정책을 설계한다. `max_memory_mb` 이름과 설명이 실제로 제한하는 범위를 일치시킨다. 단일 캐시에만 제한을 적용하고 전체 메모리 제한이라고 표현하지 않는다.
 
-### P1 — 비교 Future 제출량에 명시적 상한이 없음
+### P1 — [수정 반영, 부하 검증 미실시] 비교 Future 누적
 
-파일: [collector.py](https://github.com/LillyTools/ImageDuplicateFinder/blob/main/collector.py#L686-L760)
+파일: [collector.py](https://github.com/LillyTools/ImageDuplicateFinder/blob/main/collector.py#L686-L780)
 
-- 비교 컨슈머는 각 배치의 모든 경로를 `executor.submit()`으로 제출한다.
-- 배치가 끝난 뒤 `wait(..., FIRST_COMPLETED)`로 완료된 Future만 수거하고 다음 배치를 처리한다.
-- 제출 전 `pending_futures` 개수에 기반한 high-water mark나 semaphore가 없다.
-- 해시 큐는 20배치로 제한되지만 컨슈머가 배치를 꺼내 Future로 바꾸면 큐 공간이 다시 생긴다. 비교가 해시보다 느릴 경우 미완료 Future가 누적될 수 있다.
+- 비교 컨슈머에 `max_pending_futures = max(1, max_workers * 4)` 상한을 추가했다.
+- 상한에 도달하면 `wait(FIRST_COMPLETED)`로 완료 작업을 수거한 뒤 새 작업을 제출한다.
+- 각 배치 뒤에도 완료 Future를 일부 수거하며, executor 종료 후 남은 Future의 결과/예외를 수거한다.
+- 이로써 executor 내부 작업 큐에 Future가 무제한 제출되는 경로를 제한했다.
+- 아직 대형 데이터셋에서 실제 피크 Future 수, 처리량, RSS를 측정하지 않았다.
 
-**다음 작업:** Future 수를 워커 수의 일정 배수로 제한하고, 상한에 도달하면 완료 Future를 충분히 수거한 뒤 다음 배치를 받도록 backpressure를 연결한다. 큐 대기량·미완료 Future 수·워커 유휴율을 계측한다.
+**후속 검증:** 수만 파일 규모에서 미완료 Future 상한, 처리량, 메모리를 측정한다. 이후 설정 가능한 상한이 필요한지 결정한다. 해시 결과 자체를 보유하는 `all_hashes`는 여전히 전체 대상에 비례하므로 별도 메모리 관리 대상이다.
 
 ### P2 — BK-Tree 락이 검색/삽입 구간을 직렬화
 
@@ -139,9 +137,9 @@
 |---|---|---|
 | 해시 계산 | ProcessPoolExecutor, 배치 계산, 메모리/DB 캐시 | 구현됨 |
 | 후보 축소 | 활성 파이프라인의 증분 BK-Tree | 구현됨, 락 경합/퇴화 측정 필요 |
-| 비교 실행 | ThreadPoolExecutor, 최대 32 워커 | 구현됨, Future 누적 상한 부족 |
+| 비교 실행 | ThreadPoolExecutor, 최대 32 워커, 미완료 Future 최대 워커 수×4 | 제출량 상한 구현, 대형 부하 검증 필요 |
 | DB | WAL, 일괄 비동기 쓰기, 테이블 분리 | 구현됨, 큐 메모리 상한 미확인 |
-| 증분 실행 | 진행 상태 및 비교 캐시 | 구현됨, 취소/재해시 정확성 위험 |
+| 증분 실행 | 진행 상태 및 비교 캐시 | 재해시 기본 로직 및 취소 배치 오판정 수정, 통합 검증 필요 |
 | 메모리 관리 | 비교 캐시 preload 일부 제한, 미리보기 캐시 약 200개 | 부분 구현, 전체 메모리 제한 아님 |
 | UI 응답성 | 비동기 미리보기 및 Tk 스레드 위임 | 구현됨 |
 | 성능 검증 | 기능 테스트 일부 존재 | 대규모 벤치마크/메모리 프로파일 근거 없음 |
@@ -150,17 +148,24 @@
 
 ## 5. 다음 AI가 따라야 할 권장 작업 순서
 
-1. 이 문서의 P0 재해시 문제부터 수정하고 단위/통합 테스트를 실행한다.
-2. 중단 배치 결과를 실제 실패와 취소로 구분하고 회귀 테스트를 추가한다.
-3. 비교 Future 수에 상한을 넣고 큐 backpressure를 end-to-end로 만든다.
-4. 전역 캐시와 DB 쓰기 대기열의 메모리 사용을 측정하고 제한 정책을 설계한다.
-5. 1만/5만/10만 장 등 대표 규모 테스트 데이터셋을 준비해 처리량, RSS 메모리, 피크 Future 수, DB 크기, UI 응답성을 기록한다.
-6. 측정 결과로 BK-Tree 병목 및 파일 스캔 필터링을 개선한다.
-7. README의 알고리즘 설명, 기본값, 실행 파일 안내를 현재 코드와 일치시킨다.
+1. `python tests/test_rehash_logic.py`와 `python tests/test_pipeline_smoke.py`를 실행해 이번 수정 사항을 검증한다.
+2. 중단 직후 다시 실행하는 end-to-end 테스트를 추가해 미완료 해시가 재시도되는지 확인한다.
+3. 전역 캐시와 DB 쓰기 대기열의 메모리 사용을 측정하고 제한 정책을 설계한다. 특히 `preload_compare_cache()`의 `fetchall()`을 streaming 조회로 바꾸는 방안을 검토한다.
+4. 1만/5만/10만 장 등 대표 규모 테스트 데이터셋을 준비해 처리량, RSS 메모리, 피크 Future 수, DB 크기, UI 응답성을 기록한다.
+5. 측정 결과로 BK-Tree 락 경합/퇴화 및 파일 스캔 필터링을 개선한다.
+6. README의 알고리즘 설명, 기본값, 실행 파일 안내를 현재 코드와 일치시킨다.
 
 **주의:** 성능 개선을 적용할 때는 먼저 동일 데이터셋/동일 설정의 기준 측정값을 남기고, 변경 후 동일 조건으로 비교한다. 중복 누락 여부와 취소 후 이어하기 정확성을 성능보다 먼저 검증한다.
 
 ## 6. 이번 작업 변경 이력
+
+### 2026-12-13 — 1차 최적화 수정
+
+- [hasher.py 수정](https://github.com/LillyTools/ImageDuplicateFinder/commit/24822cba3e5845bbc69b0a5011cd8f3104484977): 기본 재해시 조건에서 mtime 또는 파일 크기가 바뀌면 캐시를 무효화하도록 수정했다. 중단으로 Future 결과가 없는 경로는 실패 캐시에 기록하지 않도록 수정했다.
+- [collector.py 수정](https://github.com/LillyTools/ImageDuplicateFinder/commit/8ac35a5e1faa62eeccb41c967b486e578569dd2a): 실제 결과가 `None`인 파일만 해시 실패 처리하고, 비교 워커의 미완료 Future 수를 최대 워커 수의 4배로 제한했다.
+- [회귀 테스트 추가](https://github.com/LillyTools/ImageDuplicateFinder/commit/8ec68812d1222b04b40f835c38a82463c0a91d7c): 부분 해시 배치에서 취소된 경로가 실패 캐시에 기록되지 않는지 검사하는 테스트를 추가했다.
+- 테스트 실행: **실행하지 못함**. 작업 실행 환경에서 GitHub 저장소를 로컬 clone할 수 없었고, 원격 GitHub 파일 편집 기능만 사용 가능했다. 따라서 코드 반영은 확인했지만 테스트 통과를 주장하지 않는다.
+- 아직 남은 큰 작업: 전체 메모리 상한, DB write queue 제한, BK-Tree 성능 계측, 실대형 벤치마크.
 
 ### 2026-12-13 — 최초 최적화 현황 조사 및 인수인계 문서 추가
 
