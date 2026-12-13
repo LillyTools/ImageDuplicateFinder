@@ -292,4 +292,6 @@ if __name__ == "__main__":
     print("OK: test_pipeline_no_bktree")
     test_has_remaining_after_failed_hash()
     print("OK: test_has_remaining_after_failed_hash")
-    test_cancelled_hash_batch_does_not_cache_missing_paths()\n    print("OK: test_cancelled_hash_batch_does_not_cache_missing_paths")\n    print("RESULT: ALL OK (5 passed)")
+    test_cancelled_hash_batch_does_not_cache_missing_paths()
+    print("OK: test_cancelled_hash_batch_does_not_cache_missing_paths")
+    print("RESULT: ALL OK (5 passed)")
