@@ -1826,11 +1826,15 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         for group_index, (group_id, child_ids) in enumerate(all_group_tree_nodes):
             if group_index >= len(saved_groups):
                 break
+            # 현재 화면에 실제로 붙어 있는 그룹/항목을 기준으로 상태를 보존한다.
+            # 필터가 청크 실행 중이어도 마지막 완료 세대의 visible 캐시에 의존하지 않는다.
+            if group_id not in _attached_group_ids:
+                continue
             group = saved_groups[group_index]
-            visible_children = set(_visible_children_by_group.get(group_id, ()))
+            group_checked = group_id in _checked_item_ids
             for child_id, file_path in zip(child_ids, group):
-                if child_id in visible_children and (
-                    group_id in _checked_item_ids or child_id in _checked_item_ids
+                if child_id in _attached_child_ids and (
+                    group_checked or child_id in _checked_item_ids
                 ):
                     checked_paths.add(file_path)
 
