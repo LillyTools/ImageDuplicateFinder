@@ -1,0 +1,12 @@
+# Image Duplicate Finder - Python dependencies
+Pillow
+ImageHash
+numpy
+PyWavelets
+PyYAML
+rich
+tkinterdnd2
+
+# FAISS CPU wheel is available for Python 3.10 and newer.
+# It is not installed on Python 3.8/3.9.
+faiss-cpu; python_version >= "3.10"
