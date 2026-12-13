@@ -221,7 +221,7 @@ def save_duplicate_results_to_db(method, hash_size):
             conn.close()
 
 
-def load_duplicate_results_from_db(method, hash_size):
+def load_duplicate_results_from_db(method, hash_size, populate_pairs=True):
     """DB에서 중복 결과 로드 (method, hash_size별 테이블)"""
     results_table = _table_name("duplicate_results", method, hash_size)
     with db_lock:
@@ -244,13 +244,15 @@ def load_duplicate_results_from_db(method, hash_size):
 
     result = [paths for paths in groups.values() if len(paths) > 1]
 
-    # 메모리 중복 쌍에 반영
-    with duplicates_lock:
-        duplicate_pairs.clear()
-        for group in result:
-            for i in range(len(group)):
-                for j in range(i + 1, len(group)):
-                    duplicate_pairs.add(tuple(sorted((group[i], group[j]))))
+    # 비교 엔진이 pair 집합을 필요로 하는 경우에만 쌍을 확장한다.
+    # 결과창은 그룹 자체만 사용하므로 O(n^2) 조합 생성과 메모리 사용을 생략한다.
+    if populate_pairs:
+        with duplicates_lock:
+            duplicate_pairs.clear()
+            for group in result:
+                for i in range(len(group)):
+                    for j in range(i + 1, len(group)):
+                        duplicate_pairs.add(tuple(sorted((group[i], group[j]))))
 
     return result
 
