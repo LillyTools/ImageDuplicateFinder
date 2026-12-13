@@ -5,7 +5,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ========================================
-echo  Image Duplicate Finder - Build Check
+echo  Image Duplicate Finder - Package Setup
 echo ========================================
 echo.
 
@@ -24,34 +24,50 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo.
-echo [1/2] Python 구문 검사...
-python tests\check_syntax.py
+python -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)"
 if errorlevel 1 (
-    echo.
-    echo [FAIL] 구문 검사에 실패했습니다.
+    echo [ERROR] Python 3.8 이상이 필요합니다.
+    pause
+    exit /b 1
+)
+
+if not exist "requirements.txt" (
+    echo [ERROR] requirements.txt 파일을 찾을 수 없습니다.
     pause
     exit /b 1
 )
 
 echo.
-echo [2/2] 테스트 실행...
-for %%F in (tests\test_*.py) do (
-    echo.
-    echo --- %%F ---
-    python "%%F"
-    if errorlevel 1 (
-        echo.
-        echo [FAIL] 테스트 실패: %%F
-        pause
-        exit /b 1
-    )
+echo [1/3] pip 업데이트...
+python -m pip install --upgrade pip
+if errorlevel 1 (
+    echo [ERROR] pip 업데이트에 실패했습니다.
+    pause
+    exit /b 1
+)
+
+echo.
+echo [2/3] 필요한 패키지 설치...
+python -m pip install -r requirements.txt
+if errorlevel 1 (
+    echo [ERROR] 패키지 설치에 실패했습니다.
+    pause
+    exit /b 1
+)
+
+echo.
+echo [3/3] 설치된 패키지 의존성 검사...
+python -m pip check
+if errorlevel 1 (
+    echo [ERROR] 패키지 의존성 검사에 실패했습니다.
+    pause
+    exit /b 1
 )
 
 echo.
 echo ========================================
-echo  [SUCCESS] Build check completed.
-echo  실행 파일을 패키징하지 않고 구문 및 테스트만 검사했습니다.
+echo  [SUCCESS] 패키지 설치가 완료되었습니다.
+echo  이제 run.bat 또는 python run.py로 실행하세요.
 echo ========================================
 pause
 exit /b 0
