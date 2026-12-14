@@ -1000,6 +1000,8 @@ def show_duplicate_results_window(root, lang, folder_list=None):
 
     def _apply_path_filter(on_complete=None):
         """파일 행 단위 청크 필터. 대형 결과에서도 Tk 이벤트 루프를 독점하지 않는다."""
+        if _missing_cleanup_state["running"]:
+            return
         _cancel_filter_job()
         generation = _filter_generation["value"]
 
@@ -1680,10 +1682,9 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 except Exception:
                     return
 
-                _missing_cleanup_state["running"] = False
-                _set_missing_cleanup_busy(False)
-
                 if error_text is not None:
+                    _missing_cleanup_state["running"] = False
+                    _set_missing_cleanup_busy(False)
                     deleted_paths.update(cleanup_paths)
                     status_bar.config(text="없는 파일 정리 실패")
                     logger.error(f"[없는 파일 정리 실패] {error_text}")
@@ -1695,32 +1696,32 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     return
 
                 if not cleanup_paths:
+                    _missing_cleanup_state["running"] = False
+                    _set_missing_cleanup_busy(False)
                     status_bar.config(text=f"없는 파일 없음 ({total_items:,}개 확인)")
                     return
 
                 missing_set = set(missing_paths)
                 tree_nodes_to_delete = []
 
-                # 그룹 태그 인덱스를 유지하면서 누락된 자식만 지운다.
-                # 그룹이 1개 이하로 줄면 부모 노드만 삭제한다.
+                # child_ids와 saved_groups는 같은 순서로 관리되므로 Tcl tree.set() 조회 없이
+                # Python zip으로 누락 노드를 찾는다. 변경이 없는 그룹은 즉시 건너뛴다.
                 for group_index, remaining_group in enumerate(remaining_by_index):
                     if group_index >= len(saved_groups) or group_index >= len(all_group_tree_nodes):
                         break
 
                     parent_id, child_ids = all_group_tree_nodes[group_index]
                     old_group = saved_groups[group_index]
-                    node_by_path = {}
-                    for child_id in child_ids:
-                        try:
-                            node_by_path[tree.set(child_id, "path")] = child_id
-                        except Exception:
-                            continue
+                    if len(remaining_group) == len(old_group):
+                        continue
 
-                    kept_child_ids = [
-                        node_by_path[path]
-                        for path in remaining_group
-                        if path in node_by_path
-                    ]
+                    kept_child_ids = []
+                    missing_child_ids = []
+                    for path, child_id in zip(old_group, child_ids):
+                        if path in missing_set:
+                            missing_child_ids.append(child_id)
+                        else:
+                            kept_child_ids.append(child_id)
 
                     if len(remaining_group) <= 1:
                         tree_nodes_to_delete.append(parent_id)
@@ -1734,13 +1735,10 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                         all_group_tree_nodes[group_index] = (parent_id, [])
                         continue
 
-                    for path in old_group:
-                        if path in missing_set:
-                            child_id = node_by_path.get(path)
-                            if child_id is not None:
-                                tree_nodes_to_delete.append(child_id)
-                                _attached_child_ids.discard(child_id)
-                                _checked_item_ids.discard(child_id)
+                    tree_nodes_to_delete.extend(missing_child_ids)
+                    for child_id in missing_child_ids:
+                        _attached_child_ids.discard(child_id)
+                        _checked_item_ids.discard(child_id)
 
                     saved_groups[group_index] = list(remaining_group)
                     all_group_tree_nodes[group_index] = (parent_id, kept_child_ids)
@@ -1755,44 +1753,65 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                     except Exception:
                         pass
 
-                # Tcl 호출 인자 수를 제한해 대량 삭제도 UI 이벤트 루프 점유를 줄인다.
-                for offset in range(0, len(tree_nodes_to_delete), 300):
-                    batch = tree_nodes_to_delete[offset:offset + 300]
-                    try:
-                        tree.delete(*batch)
-                    except Exception:
-                        for node_id in batch:
-                            try:
-                                tree.delete(node_id)
-                            except Exception:
-                                pass
+                def finish_tree_cleanup():
+                    with _preview_image_cache_lock:
+                        stale_preview_keys = [
+                            key for key in _preview_image_cache if key[0] in missing_set
+                        ]
+                        for key in stale_preview_keys:
+                            _preview_image_cache.pop(key, None)
 
-                with _preview_image_cache_lock:
-                    stale_preview_keys = [
-                        key for key in _preview_image_cache if key[0] in missing_set
-                    ]
-                    for key in stale_preview_keys:
-                        _preview_image_cache.pop(key, None)
+                    deleted_paths.difference_update(cleanup_paths)
+                    new_group_count = sum(1 for group in saved_groups if len(group) > 1)
+                    removed_count = len(missing_paths)
 
-                deleted_paths.difference_update(cleanup_paths)
-                new_group_count = sum(1 for group in saved_groups if len(group) > 1)
-                removed_count = len(missing_paths)
+                    if tree.selection():
+                        show_selected_preview()
+                    else:
+                        display_preview_for_group([])
 
-                if tree.selection():
-                    show_selected_preview()
-                else:
-                    display_preview_for_group([])
+                    # 모든 Treeview 삭제가 끝난 뒤에만 다른 UI 작업을 허용한다.
+                    _missing_cleanup_state["running"] = False
+                    _set_missing_cleanup_busy(False)
 
-                def finish_status():
-                    status_bar.config(
-                        text=f"없는 파일 {removed_count:,}개 제거 완료 | 남은 그룹 {new_group_count:,}개"
+                    def finish_status():
+                        status_bar.config(
+                            text=f"없는 파일 {removed_count:,}개 제거 완료 | 남은 그룹 {new_group_count:,}개"
+                        )
+
+                    _apply_path_filter(on_complete=finish_status)
+                    logger.info(
+                        f"[bold cyan][알림] 없는 파일 {removed_count:,}개 제거 완료 "
+                        f"(결과 그룹 {new_group_count:,}개)[/bold cyan]"
                     )
 
-                _apply_path_filter(on_complete=finish_status)
-                logger.info(
-                    f"[bold cyan][알림] 없는 파일 {removed_count:,}개 제거 완료 "
-                    f"(결과 그룹 {new_group_count:,}개)[/bold cyan]"
-                )
+                # 많은 Treeview 노드를 한 번에 삭제하지 않고 UI 프레임마다 300개씩 처리한다.
+                def _delete_tree_nodes_chunk(offset=0):
+                    end = min(offset + 300, len(tree_nodes_to_delete))
+                    batch = tree_nodes_to_delete[offset:end]
+                    if batch:
+                        try:
+                            tree.delete(*batch)
+                        except Exception:
+                            for node_id in batch:
+                                try:
+                                    tree.delete(node_id)
+                                except Exception:
+                                    pass
+
+                    if end < len(tree_nodes_to_delete):
+                        status_bar.config(
+                            text=f"없는 파일 목록 반영 중… {end:,} / {len(tree_nodes_to_delete):,}"
+                        )
+                        try:
+                            win.after(1, lambda next_offset=end: _delete_tree_nodes_chunk(next_offset))
+                        except Exception:
+                            pass
+                    else:
+                        finish_tree_cleanup()
+
+                _delete_tree_nodes_chunk()
+
 
             try:
                 win.after(0, apply_result)
