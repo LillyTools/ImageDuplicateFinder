@@ -14,6 +14,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import ttk, messagebox
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from PIL import Image, ImageTk
 from compare import (
@@ -30,7 +31,7 @@ from shortcuts import register_action, apply_shortcuts, unbind_shortcuts
 
 
 def _partition_existing_result_groups(groups, is_file=None, progress=None, progress_interval=5000):
-    """파일 존재 검사를 UI 밖에서 수행할 수 있도록 그룹별 생존/누락 경로를 분리한다."""
+    """그룹별 생존/누락 경로를 분리한다. 대량 stat은 제한된 스레드 배치로 병렬 처리한다."""
     checker = os.path.isfile if is_file is None else is_file
     total = sum(len(group) for group in groups)
     interval = max(1, int(progress_interval))
@@ -38,23 +39,39 @@ def _partition_existing_result_groups(groups, is_file=None, progress=None, progr
     missing_paths = []
     remaining_groups = []
 
-    for group in groups:
-        remaining = []
-        for path in group:
-            try:
-                exists = checker(path)
-            except Exception:
-                exists = False
-            if exists:
-                remaining.append(path)
-            else:
-                missing_paths.append(path)
+    def safe_check(path):
+        try:
+            return bool(checker(path))
+        except Exception:
+            return False
 
-            scanned += 1
-            if progress is not None and (scanned % interval == 0 or scanned == total):
-                progress(scanned, total, len(missing_paths))
+    # 한 번에 최대 512개 Future만 제출해 수십만 경로에서도 작업 큐가 커지지 않게 한다.
+    use_parallel = total >= 512
+    executor = ThreadPoolExecutor(max_workers=8) if use_parallel else None
+    try:
+        for group in groups:
+            remaining = []
+            for offset in range(0, len(group), 512):
+                batch = group[offset:offset + 512]
+                if executor is None:
+                    statuses = map(safe_check, batch)
+                else:
+                    statuses = executor.map(safe_check, batch)
 
-        remaining_groups.append(remaining)
+                for path, exists in zip(batch, statuses):
+                    if exists:
+                        remaining.append(path)
+                    else:
+                        missing_paths.append(path)
+
+                    scanned += 1
+                    if progress is not None and (scanned % interval == 0 or scanned == total):
+                        progress(scanned, total, len(missing_paths))
+
+            remaining_groups.append(remaining)
+    finally:
+        if executor is not None:
+            executor.shutdown(wait=True)
 
     if progress is not None and total == 0:
         progress(0, 0, 0)
@@ -996,6 +1013,56 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         except (ValueError, TypeError):
             min_count = 0
 
+        folder_scope_active = (
+            folder_scope == "unchecked"
+            or (
+                folder_scope == "checked"
+                and folder_list is not None
+                and bool(_checked_folders_set)
+                and not _all_folders_checked
+            )
+        )
+        filters_active = bool(
+            keyword
+            or min_count > 0
+            or view_mode != "all"
+            or folder_mode != "전체 보기"
+            or folder_scope_active
+        )
+        if not filters_active:
+            visible_groups = set()
+            visible_children = {}
+            visible_count = 0
+            for group_index, (group_id, child_ids) in enumerate(all_group_tree_nodes):
+                if group_id in _deleted_group_ids or group_index >= len(saved_groups):
+                    continue
+                group = saved_groups[group_index]
+                if len(group) <= 1:
+                    continue
+                if group_id not in _attached_group_ids:
+                    tree.reattach(group_id, "", group_index)
+                    _attached_group_ids.add(group_id)
+                for item_index, child_id in enumerate(child_ids):
+                    if child_id not in _attached_child_ids:
+                        tree.reattach(child_id, group_id, item_index)
+                        _attached_child_ids.add(child_id)
+                visible_groups.add(group_id)
+                visible_children[group_id] = child_ids
+                visible_count += len(child_ids)
+
+            _visible_group_ids.clear()
+            _visible_group_ids.update(visible_groups)
+            _visible_children_by_group.clear()
+            _visible_children_by_group.update(visible_children)
+            _visible_item_count["value"] = visible_count
+            update_status_bar()
+            if on_complete is not None:
+                try:
+                    on_complete()
+                except Exception:
+                    pass
+            return
+
         def _matches_folder_scope(file_path):
             if folder_scope == "all":
                 return True
@@ -1547,6 +1614,9 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     def remove_missing_files():
         """없는 파일 검사·DB 정리·저장·화면 반영을 백그라운드/증분 방식으로 수행한다."""
         if _missing_cleanup_state["running"]:
+            return
+        if _chunk_job_id["id"] is not None:
+            status_bar.config(text="결과 표시가 끝난 뒤 없는 파일 정리를 실행해 주세요.")
             return
         if not saved_groups and not deleted_paths:
             return
