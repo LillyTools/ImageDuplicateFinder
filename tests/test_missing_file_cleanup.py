@@ -38,6 +38,7 @@ class MissingFilePartitionTests(unittest.TestCase):
 
 class MissingFileCacheCleanupTests(unittest.TestCase):
     def setUp(self):
+        database._flush_db_writes()
         handle = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
         handle.close()
         self.db_path = handle.name
