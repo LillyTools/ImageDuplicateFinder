@@ -14,7 +14,7 @@ from logger import logger
 from database import (
     DB_FILE, DB_TIMEOUT, db_lock,
     schedule_compare_record, schedule_progress_record,
-    _table_name, _ensure_tables_exist,
+    _table_name, _ensure_tables_exist, _flush_db_writes,
 )
 from hasher import get_cached_file_hash
 from state import (
@@ -256,58 +256,97 @@ def load_duplicate_results_from_db(method, hash_size, populate_pairs=True):
     return result
 
 
-def remove_missing_files_from_cache(method, hash_size, missing_paths):
+def remove_missing_files_from_cache(method, hash_size, missing_paths, remove_duplicate_results=True):
     """
-    존재하지 않는 파일을 DB 캐시에서 제거.
-    - hash_cache: 해당 파일 해시 제거
-    - compare_cache: 해당 파일이 포함된 비교 쌍 제거
-    - compare_progress: 해당 파일 진행 상태 제거
-    - duplicate_results: 해당 파일이 포함된 그룹에서 제거
+    존재하지 않는 파일의 캐시를 일괄 제거한다.
+    경로별 DELETE 반복 대신 임시 경로 테이블과 인덱스를 이용해 SQL 작업 수를 고정한다.
     """
-    if not missing_paths:
+    missing_set = {path for path in missing_paths if path}
+    if not missing_set:
         return
 
     hash_table = _table_name("hash_cache", method, hash_size)
     compare_table = _table_name("compare_cache", method, hash_size)
     progress_table = _table_name("compare_progress", method, hash_size)
     results_table = _table_name("duplicate_results", method, hash_size)
+
+    # 기존 비동기 쓰기 큐를 먼저 반영한 뒤 삭제한다.
+    _flush_db_writes()
+
     with db_lock:
         conn = sqlite3.connect(DB_FILE, timeout=DB_TIMEOUT)
         try:
             cur = conn.cursor()
             _ensure_tables_exist(cur, method, hash_size)
-            for path in missing_paths:
-                # 해시 캐시에서 제거
-                cur.execute(f"DELETE FROM {hash_table} WHERE path=?", (path,))
-                # 비교 캐시에서 제거 (file1 또는 file2에 포함된 쌍)
-                cur.execute(f"DELETE FROM {compare_table} WHERE file1=? OR file2=?", (path, path))
-                # 진행 상태에서 제거
-                cur.execute(f"DELETE FROM {progress_table} WHERE path=?", (path,))
-                # 중복 결과에서 제거
-                cur.execute(f"DELETE FROM {results_table} WHERE path=?", (path,))
+            # file1은 복합 PK의 첫 번째 열이라 기존 인덱스를 사용한다.
+            # file2 전용 인덱스가 없으면 두 번째 열 삭제가 전체 스캔이 된다.
+            cur.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{compare_table}_file2 "
+                f"ON {compare_table}(file2)"
+            )
+            cur.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS _idf_missing_paths "
+                "(path TEXT PRIMARY KEY) WITHOUT ROWID"
+            )
+            cur.execute("DELETE FROM _idf_missing_paths")
+            cur.executemany(
+                "INSERT OR IGNORE INTO _idf_missing_paths(path) VALUES (?)",
+                ((path,) for path in missing_set),
+            )
+
+            cur.execute(
+                f"DELETE FROM {hash_table} "
+                "WHERE path IN (SELECT path FROM _idf_missing_paths)"
+            )
+            cur.execute(
+                f"DELETE FROM {compare_table} "
+                "WHERE file1 IN (SELECT path FROM _idf_missing_paths)"
+            )
+            cur.execute(
+                f"DELETE FROM {compare_table} "
+                "WHERE file2 IN (SELECT path FROM _idf_missing_paths)"
+            )
+            cur.execute(
+                f"DELETE FROM {progress_table} "
+                "WHERE path IN (SELECT path FROM _idf_missing_paths)"
+            )
+            if remove_duplicate_results:
+                cur.execute(
+                    f"DELETE FROM {results_table} "
+                    "WHERE path IN (SELECT path FROM _idf_missing_paths)"
+                )
             conn.commit()
         finally:
             conn.close()
 
-    # 메모리 캐시에서도 제거
+    # 제거 대상 키만 임시 목록으로 만들어 전체 dict 키 복사를 피한다.
     with hash_memory_lock:
-        for key in list(hash_memory_cache.keys()):
-            if key[0] in missing_paths and key[1] == method and key[2] == hash_size:
-                del hash_memory_cache[key]
+        stale_hash_keys = [
+            key for key in hash_memory_cache
+            if key[0] in missing_set and key[1] == method and key[2] == hash_size
+        ]
+        for key in stale_hash_keys:
+            hash_memory_cache.pop(key, None)
 
     with compare_memory_lock:
-        for key in list(compare_memory_cache.keys()):
-            if (key[0] in missing_paths or key[1] in missing_paths) and key[2] == method and key[3] == hash_size:
-                del compare_memory_cache[key]
+        stale_compare_keys = [
+            key for key in compare_memory_cache
+            if (key[0] in missing_set or key[1] in missing_set)
+            and key[2] == method and key[3] == hash_size
+        ]
+        for key in stale_compare_keys:
+            compare_memory_cache.pop(key, None)
+
+    with image_sizes_lock:
+        for path in missing_set:
+            image_sizes.pop(path, None)
 
     with duplicates_lock:
-        missing_set = set(missing_paths)
-        # 제너레이터를 리스트로 변환하여 set을 반복하면서 수정하는 문제 방지
-        pairs_to_remove = [
+        stale_pairs = [
             pair for pair in duplicate_pairs
             if pair[0] in missing_set or pair[1] in missing_set
         ]
-        duplicate_pairs.difference_update(pairs_to_remove)
+        duplicate_pairs.difference_update(stale_pairs)
 
 
 # ============================================================
