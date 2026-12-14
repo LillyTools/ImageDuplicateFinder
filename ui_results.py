@@ -29,6 +29,38 @@ from logger import logger
 from shortcuts import register_action, apply_shortcuts, unbind_shortcuts
 
 
+def _partition_existing_result_groups(groups, is_file=None, progress=None, progress_interval=5000):
+    """파일 존재 검사를 UI 밖에서 수행할 수 있도록 그룹별 생존/누락 경로를 분리한다."""
+    checker = os.path.isfile if is_file is None else is_file
+    total = sum(len(group) for group in groups)
+    interval = max(1, int(progress_interval))
+    scanned = 0
+    missing_paths = []
+    remaining_groups = []
+
+    for group in groups:
+        remaining = []
+        for path in group:
+            try:
+                exists = checker(path)
+            except Exception:
+                exists = False
+            if exists:
+                remaining.append(path)
+            else:
+                missing_paths.append(path)
+
+            scanned += 1
+            if progress is not None and (scanned % interval == 0 or scanned == total):
+                progress(scanned, total, len(missing_paths))
+
+        remaining_groups.append(remaining)
+
+    if progress is not None and total == 0:
+        progress(0, 0, 0)
+    return remaining_groups, missing_paths
+
+
 class FlowFrame(tk.Frame):
     """위젯이 창 너비를 초과하면 다음 줄로 자동 줄바꿈되는 프레임.
 
@@ -771,48 +803,73 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         method, hash_size, aspect_ratio_tol, tolerance = _resolve_current_hash_opts()
         return duplicate_results_json_path(method, hash_size, aspect_ratio_tol, tolerance)
 
-    def save_duplicate_groups_json(groups):
-        """복사본을 JSON 파일로 저장 (현재 표시 중인 검색 결과 기준)"""
-        method, hash_size, aspect_ratio_tol, tolerance = _resolve_current_hash_opts()
-        data = {
-            "saved_at": datetime.now().isoformat(),
-            "search_options": {
-                "method": method,
-                "hash_size": hash_size,
-                "aspect_ratio_tol": aspect_ratio_tol,
-                "tolerance": tolerance,
-            },
-            "groups": groups,
-        }
-        with open(_current_results_path(), "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-
-    def _save_groups_to_db(groups):
-        """현재 표시 중인 검색 결과 기준으로 DB 중복 결과 테이블에 그룹 저장 (동기)"""
-        if not groups:
-            return
+    def save_duplicate_groups_json(groups, search_options=None, raise_errors=False):
+        """복사본을 JSON 파일로 저장한다. 전달된 옵션을 사용하면 백그라운드에서도 안전하다."""
+        temp_path = None
         try:
-            method, hash_size, _ratio, _tol = _resolve_current_hash_opts()
-            from database import _table_name, db_lock
+            if search_options is None:
+                method, hash_size, aspect_ratio_tol, tolerance = _resolve_current_hash_opts()
+            else:
+                method, hash_size, aspect_ratio_tol, tolerance = search_options
+
+            data = {
+                "saved_at": datetime.now().isoformat(),
+                "search_options": {
+                    "method": method,
+                    "hash_size": hash_size,
+                    "aspect_ratio_tol": aspect_ratio_tol,
+                    "tolerance": tolerance,
+                },
+                "groups": groups,
+            }
+            path = duplicate_results_json_path(method, hash_size, aspect_ratio_tol, tolerance)
+            temp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+            with open(temp_path, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False, indent=2)
+            os.replace(temp_path, path)
+            return path
+        except Exception as exc:
+            if temp_path:
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+            logger.error(f"[결과창 JSON 저장 실패] {exc}")
+            if raise_errors:
+                raise
+            return None
+
+    def _save_groups_to_db(groups, method=None, hash_size=None, raise_errors=False):
+        """현재 결과 그룹을 DB에 일괄 저장한다. 빈 그룹도 기존 결과를 비우도록 처리한다."""
+        try:
+            if method is None or hash_size is None:
+                method, hash_size, _ratio, _tol = _resolve_current_hash_opts()
+            from database import _table_name, _ensure_tables_exist, db_lock
             import sqlite3
             from compare import DB_FILE
+
             results_table = _table_name("duplicate_results", method, hash_size)
             with db_lock:
                 conn = sqlite3.connect(DB_FILE, timeout=30)
                 try:
                     cur = conn.cursor()
+                    _ensure_tables_exist(cur, method, hash_size)
                     cur.execute(f"DELETE FROM {results_table}")
-                    for group_id, group in enumerate(groups):
-                        for path in sorted(group):
-                            cur.execute(
-                                f"REPLACE INTO {results_table} (group_id, path) VALUES (?,?)",
-                                (group_id, path)
-                            )
+                    cur.executemany(
+                        f"REPLACE INTO {results_table} (group_id, path) VALUES (?,?)",
+                        (
+                            (group_id, path)
+                            for group_id, group in enumerate(groups or ())
+                            for path in sorted(group)
+                        ),
+                    )
                     conn.commit()
                 finally:
                     conn.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.error(f"[결과창 DB 저장 실패] {exc}")
+            if raise_errors:
+                raise
 
     _chunk_job_id = {"id": None}
 
@@ -924,7 +981,7 @@ def show_duplicate_results_window(root, lang, folder_list=None):
 
         _insert_chunk()
 
-    def _apply_path_filter():
+    def _apply_path_filter(on_complete=None):
         """파일 행 단위 청크 필터. 대형 결과에서도 Tk 이벤트 루프를 독점하지 않는다."""
         _cancel_filter_job()
         generation = _filter_generation["value"]
@@ -1075,6 +1132,11 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                 _visible_children_by_group.update(visible_children_by_group)
                 _visible_item_count["value"] = visible_item_count["value"]
                 update_status_bar()
+                if on_complete is not None:
+                    try:
+                        on_complete()
+                    except Exception:
+                        pass
 
         _process_filter_chunk()
 
@@ -1468,38 +1530,210 @@ def show_duplicate_results_window(root, lang, folder_list=None):
             toggle_checked(item_id)
         return "break"
 
+    _missing_cleanup_state = {"running": False}
+    _missing_cleanup_buttons = []
+
+    def _set_missing_cleanup_busy(busy):
+        for widget in _missing_cleanup_buttons:
+            try:
+                widget.configure(state="disabled" if busy else "normal")
+            except Exception:
+                pass
+        try:
+            search_combo.configure(state="disabled" if busy else "readonly")
+        except Exception:
+            pass
+
     def remove_missing_files():
-        """존재하지 않는 파일을 복사본에서 제거"""
-        if not saved_groups:
+        """없는 파일 검사·DB 정리·저장·화면 반영을 백그라운드/증분 방식으로 수행한다."""
+        if _missing_cleanup_state["running"]:
             return
-        changed = False
-        new_groups = []
-        missing_paths = []
-        for group in saved_groups:
-            remaining = []
-            for p in group:
-                if os.path.exists(p):
-                    remaining.append(p)
+        if not saved_groups and not deleted_paths:
+            return
+
+        _missing_cleanup_state["running"] = True
+        _set_missing_cleanup_busy(True)
+
+        # 작업 중 검색 결과가 바뀌지 않도록 현재 옵션과 데이터를 스냅샷으로 고정한다.
+        method, hash_size, aspect_ratio_tol, tolerance = _resolve_current_hash_opts()
+        search_options = (method, hash_size, aspect_ratio_tol, tolerance)
+        groups_snapshot = tuple(tuple(group) for group in saved_groups)
+        pending_deleted_snapshot = set(deleted_paths)
+        total_items = sum(len(group) for group in groups_snapshot)
+
+        status_bar.config(text=f"없는 파일 검사 중… 0 / {total_items:,}")
+
+        def report_progress(scanned, total, missing_count):
+            try:
+                win.after(
+                    0,
+                    lambda s=scanned, t=total, m=missing_count: (
+                        status_bar.config(
+                            text=f"없는 파일 검사 중… {s:,} / {t:,} (누락 {m:,})"
+                        )
+                        if _missing_cleanup_state["running"] else None
+                    ),
+                )
+            except Exception:
+                pass
+
+        def worker():
+            remaining_by_index = []
+            missing_paths = []
+            cleanup_paths = set(pending_deleted_snapshot)
+            error_text = None
+
+            try:
+                remaining_by_index, missing_paths = _partition_existing_result_groups(
+                    groups_snapshot, progress=report_progress
+                )
+                missing_paths = list(dict.fromkeys(missing_paths))
+                cleanup_paths.update(missing_paths)
+                new_groups = [group for group in remaining_by_index if len(group) > 1]
+
+                if cleanup_paths:
+                    # 결과 그룹 테이블은 바로 아래 bulk 저장으로 교체하므로 중복 DELETE는 생략한다.
+                    remove_missing_files_from_cache(
+                        method, hash_size, cleanup_paths, remove_duplicate_results=False
+                    )
+                    _save_groups_to_db(new_groups, method, hash_size, raise_errors=True)
+                    save_duplicate_groups_json(
+                        new_groups, search_options=search_options, raise_errors=True
+                    )
+            except Exception as exc:
+                error_text = str(exc)
+
+            def apply_result():
+                try:
+                    if not win.winfo_exists():
+                        return
+                except Exception:
+                    return
+
+                _missing_cleanup_state["running"] = False
+                _set_missing_cleanup_busy(False)
+
+                if error_text is not None:
+                    deleted_paths.update(cleanup_paths)
+                    status_bar.config(text="없는 파일 정리 실패")
+                    logger.error(f"[없는 파일 정리 실패] {error_text}")
+                    messagebox.showwarning(
+                        lang["ui"].get("info", "정보"),
+                        f"없는 파일 정리 중 오류가 발생했습니다.\n{error_text}",
+                        parent=win,
+                    )
+                    return
+
+                if not cleanup_paths:
+                    status_bar.config(text=f"없는 파일 없음 ({total_items:,}개 확인)")
+                    return
+
+                missing_set = set(missing_paths)
+                tree_nodes_to_delete = []
+
+                # 그룹 태그 인덱스를 유지하면서 누락된 자식만 지운다.
+                # 그룹이 1개 이하로 줄면 부모 노드만 삭제한다.
+                for group_index, remaining_group in enumerate(remaining_by_index):
+                    if group_index >= len(saved_groups) or group_index >= len(all_group_tree_nodes):
+                        break
+
+                    parent_id, child_ids = all_group_tree_nodes[group_index]
+                    old_group = saved_groups[group_index]
+                    node_by_path = {}
+                    for child_id in child_ids:
+                        try:
+                            node_by_path[tree.set(child_id, "path")] = child_id
+                        except Exception:
+                            continue
+
+                    kept_child_ids = [
+                        node_by_path[path]
+                        for path in remaining_group
+                        if path in node_by_path
+                    ]
+
+                    if len(remaining_group) <= 1:
+                        tree_nodes_to_delete.append(parent_id)
+                        _deleted_group_ids.add(parent_id)
+                        _attached_group_ids.discard(parent_id)
+                        _checked_item_ids.discard(parent_id)
+                        for child_id in child_ids:
+                            _attached_child_ids.discard(child_id)
+                            _checked_item_ids.discard(child_id)
+                        saved_groups[group_index] = []
+                        all_group_tree_nodes[group_index] = (parent_id, [])
+                        continue
+
+                    for path in old_group:
+                        if path in missing_set:
+                            child_id = node_by_path.get(path)
+                            if child_id is not None:
+                                tree_nodes_to_delete.append(child_id)
+                                _attached_child_ids.discard(child_id)
+                                _checked_item_ids.discard(child_id)
+
+                    saved_groups[group_index] = list(remaining_group)
+                    all_group_tree_nodes[group_index] = (parent_id, kept_child_ids)
+                    try:
+                        if tree.exists(parent_id):
+                            tree.set(parent_id, "count", len(remaining_group))
+                            set_checked(
+                                parent_id,
+                                bool(kept_child_ids)
+                                and all(child_id in _checked_item_ids for child_id in kept_child_ids),
+                            )
+                    except Exception:
+                        pass
+
+                # Tcl 호출 인자 수를 제한해 대량 삭제도 UI 이벤트 루프 점유를 줄인다.
+                for offset in range(0, len(tree_nodes_to_delete), 300):
+                    batch = tree_nodes_to_delete[offset:offset + 300]
+                    try:
+                        tree.delete(*batch)
+                    except Exception:
+                        for node_id in batch:
+                            try:
+                                tree.delete(node_id)
+                            except Exception:
+                                pass
+
+                with _preview_image_cache_lock:
+                    stale_preview_keys = [
+                        key for key in _preview_image_cache if key[0] in missing_set
+                    ]
+                    for key in stale_preview_keys:
+                        _preview_image_cache.pop(key, None)
+
+                deleted_paths.difference_update(cleanup_paths)
+                new_group_count = sum(1 for group in saved_groups if len(group) > 1)
+                removed_count = len(missing_paths)
+
+                if tree.selection():
+                    show_selected_preview()
                 else:
-                    missing_paths.append(p)
-                    deleted_paths.add(p)
-                    changed = True
-            if len(remaining) > 1:
-                new_groups.append(remaining)
-        if changed:
-            # DB 캐시에서도 존재하지 않는 파일 제거 (현재 표시 중인 검색 결과 기준)
-            method, hash_size, _ratio, _tol = _resolve_current_hash_opts()
-            remove_missing_files_from_cache(method, hash_size, missing_paths)
-            _save_groups_to_db(new_groups)
-            save_duplicate_groups_json(new_groups)
-            messagebox.showinfo(lang["ui"].get("info", "정보"), lang["ui"].get("removed_missing", "없는 파일 목록이 제거되었습니다."), parent=win)
-            win.lift()
-            win.focus_force()
-            _populate_tree(new_groups, live_label=False)
+                    display_preview_for_group([])
+
+                def finish_status():
+                    status_bar.config(
+                        text=f"없는 파일 {removed_count:,}개 제거 완료 | 남은 그룹 {new_group_count:,}개"
+                    )
+
+                _apply_path_filter(on_complete=finish_status)
+                logger.info(
+                    f"[bold cyan][알림] 없는 파일 {removed_count:,}개 제거 완료 "
+                    f"(결과 그룹 {new_group_count:,}개)[/bold cyan]"
+                )
+
+            try:
+                win.after(0, apply_result)
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def remove_singleton_groups():
         """항목이 1개만 남은 그룹을 목록에서 제거"""
-        if not saved_groups:
+        if _missing_cleanup_state["running"] or not saved_groups:
             return
         removed_count = 0
         new_groups = []
@@ -1525,6 +1759,8 @@ def show_duplicate_results_window(root, lang, folder_list=None):
 
     def remove_selected_items():
         """체크한 항목을 즉시 제거하고 필터/상태 캐시도 함께 정리한다."""
+        if _missing_cleanup_state["running"]:
+            return
         checked_groups, checked_files = get_checked_items()
         if not checked_groups and not checked_files:
             return
@@ -1597,6 +1833,8 @@ def show_duplicate_results_window(root, lang, folder_list=None):
 
     def delete_selected_files():
         """선택된 파일을 실제로 삭제하고 복사본에서도 제거 (백그라운드 삭제 + 증분 제거)"""
+        if _missing_cleanup_state["running"]:
+            return
         checked_groups, checked_files = get_checked_items()
         if not checked_groups and not checked_files:
             return
@@ -1711,6 +1949,8 @@ def show_duplicate_results_window(root, lang, folder_list=None):
 
     def refresh_results():
         """새로고침: 삭제/제거한 항목을 원본에 반영 후 원본에서 다시 복사해오기"""
+        if _missing_cleanup_state["running"]:
+            return
         # 1. 삭제/제거된 항목을 원본에 반영 (현재 표시 중인 검색 결과 기준)
         apply_changes_on_close()
         # 2. deleted_paths 초기화 (이미 반영했으므로)
@@ -1744,6 +1984,25 @@ def show_duplicate_results_window(root, lang, folder_list=None):
     refresh_btn = tk.Button(button_bar, text=lang["ui"].get("refresh_results", "새로고침"), command=refresh_results)
     refresh_btn.pack(side="left")
     add_tooltip(refresh_btn, lang["ui"].get("tooltip_refresh_results", ""))
+
+    _missing_cleanup_buttons.extend([
+        remove_missing_btn,
+        remove_singletons_btn,
+        remove_selected_btn,
+        delete_selected_btn,
+        select_all_btn,
+        deselect_all_btn,
+        invert_btn,
+        refresh_btn,
+    ])
+
+    def _request_close():
+        if _missing_cleanup_state["running"]:
+            status_bar.config(text="없는 파일 정리 작업이 끝난 뒤 창을 닫을 수 있습니다.")
+            return
+        win.destroy()
+
+    win.protocol("WM_DELETE_WINDOW", _request_close)
 
     # ── 트리 전용 바인딩 (단축키가 아닌 동작) ──
     # 삭제/그룹폴더열기 등 버튼 단축키는 shortcuts.apply_shortcuts가 관리
@@ -1780,6 +2039,9 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         """진행 중인 비교의 중복 그룹을 실시간으로 트리에 반영 (백그라운드)"""
         if not live_refresh_enabled["value"]:
             return
+        if _missing_cleanup_state["running"]:
+            live_refresh_after_id["id"] = win.after(2000, refresh_live_groups)
+            return
 
         # 사용자가 체크 작업 중이면 갱신 유예 (체크 상태가 초기화되지 않도록)
         if time.time() < live_refresh_cooldown_until["value"]:
@@ -1797,6 +2059,8 @@ def show_duplicate_results_window(root, lang, folder_list=None):
                         # UI 스레드에서 트리 갱신 (미리보기는 첫 그룹만 갱신하지 않음)
                         def update_ui():
                             try:
+                                if _missing_cleanup_state["running"]:
+                                    return
                                 is_live_mode["value"] = True
                                 # 실시간 갱신 시 미리보기 유지 (사용자가 보고 있는 그룹이
                                 # 재구성으로 사라지지 않도록 _populate_tree의
@@ -1963,6 +2227,12 @@ def show_duplicate_results_window(root, lang, folder_list=None):
         """자동 재시도 후 결과 자동 갱신 (체크박스가 켜져 있을 때만)"""
         if auto_refresh_var.get():
             def _do_auto_refresh():
+                if _missing_cleanup_state["running"]:
+                    try:
+                        win.after(1000, _do_auto_refresh)
+                    except Exception:
+                        pass
+                    return
                 try:
                     # 1. 삭제/제거된 항목을 원본에 반영
                     apply_changes_on_close()
@@ -1999,17 +2269,21 @@ def show_duplicate_results_window(root, lang, folder_list=None):
 
     def apply_changes_on_close():
         """창 닫기 시 삭제/제거된 파일을 원본 결과에 반영"""
-        if deleted_paths:
+        if deleted_paths and not _missing_cleanup_state["running"]:
             try:
                 method, hash_size, _ratio, _tol = _resolve_current_hash_opts()
                 count = len(deleted_paths)
-                # DB 캐시에서 삭제된 파일 제거
-                remove_missing_files_from_cache(method, hash_size, list(deleted_paths))
-                # 수정된 그룹을 DB 및 JSON에 저장 (선택된 검색 결과 기준)
+                # 결과 그룹은 아래에서 전체 교체하므로 중복 결과 행 삭제는 생략한다.
+                remove_missing_files_from_cache(
+                    method, hash_size, set(deleted_paths), remove_duplicate_results=False
+                )
                 new_groups = [list(g) for g in saved_groups if len(g) > 1]
-                if new_groups:
-                    _save_groups_to_db(new_groups)
-                    save_duplicate_groups_json(new_groups)
+                _save_groups_to_db(new_groups, method, hash_size, raise_errors=True)
+                save_duplicate_groups_json(
+                    new_groups,
+                    search_options=_resolve_current_hash_opts(),
+                    raise_errors=True,
+                )
                 deleted_paths.clear()  # 중복 반영 방지를 위해 초기화
                 logger.info(f"[bold cyan][알림] 결과창 변경사항 반영: {count}개 파일 제거됨[/bold cyan]")
             except Exception as e:
